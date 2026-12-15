@@ -4,7 +4,7 @@ export function initTheme() {
   const theme = getStoredTheme();
   const mode = getStoredMode();
   applyTheme(theme, mode, false);
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(getStoredTheme(), getStoredMode(), false));
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(document.documentElement.dataset.theme, document.documentElement.dataset.mode, false));
 }
 
 export function applyTheme(theme, mode, persist = true) {
@@ -22,10 +22,20 @@ export function applyTheme(theme, mode, persist = true) {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', themeColor);
   });
   if (persist) {
-    localStorage.setItem('nestiku-theme', theme);
-    localStorage.setItem('nestiku-mode', mode);
+    storePreference('nestiku-theme', theme);
+    storePreference('nestiku-mode', mode);
   }
 }
 
-export function getStoredTheme() { return localStorage.getItem('nestiku-theme') || 'lavender'; }
-export function getStoredMode() { return localStorage.getItem('nestiku-mode') || 'system'; }
+export function getStoredTheme() { return preference('nestiku-theme') || 'lavender'; }
+export function getStoredMode() { return preference('nestiku-mode') || 'system'; }
+
+export function preference(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+export function storePreference(key,value) {
+  try {
+    if (value) localStorage.setItem(key,value);
+    else localStorage.removeItem(key);
+  } catch { /* Preferences remain usable for the current page. */ }
+}

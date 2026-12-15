@@ -32,7 +32,7 @@ export function safeColor(value) {
 }
 
 export function domain(url) {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+  try { return new URL(url).host.replace(/^www\./, ''); } catch { return url; }
 }
 
 export function directUrl(query) {
@@ -40,7 +40,10 @@ export function directUrl(query) {
   const value = /^[a-z][a-z0-9+.-]*:\/\//i.test(query) ? query : `https://${query}`;
   try {
     const url = new URL(value);
-    return url.hostname.includes('.') && ['http:', 'https:'].includes(url.protocol) ? url.toString() : '';
+    const explicit = /^https?:\/\//i.test(query);
+    const local = url.hostname === 'localhost' || url.hostname.startsWith('[') || /^[^/:]+:\d+(?:\/|$)/.test(query);
+    return (explicit || local || url.hostname.includes('.')) && ['http:', 'https:'].includes(url.protocol)
+      && !url.username && !url.password ? url.toString() : '';
   } catch {
     return '';
   }
@@ -63,7 +66,8 @@ export function toast(message, type = '') {
 }
 
 export function field(label, name, type = 'text', autocomplete = 'off', required = true, value = '', placeholder = '') {
-  return `<label class="field"><span class="label">${label}</span><input class="input" name="${name}" type="${type}" autocomplete="${autocomplete}" ${required ? 'required' : ''} value="${escapeAttr(value ?? '')}" placeholder="${escapeAttr(placeholder)}"></label>`;
+  const constraints = {latitude:'step="any" min="-90" max="90"',longitude:'step="any" min="-180" max="180"',weatherRefresh:'min="5" max="720" step="1"',url:'maxlength="2048"',title:'maxlength="100"',icon:'maxlength="260"',group:'maxlength="48"',shortcut:'maxlength="20"'}[name] || '';
+  return `<label class="field"><span class="label">${label}</span><input ${constraints} class="input" name="${name}" type="${type}" autocomplete="${autocomplete}" ${required ? 'required' : ''} value="${escapeAttr(value ?? '')}" placeholder="${escapeAttr(placeholder)}"></label>`;
 }
 
 export function selectField(label, name, options, selected) {

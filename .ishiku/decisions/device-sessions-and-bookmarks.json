@@ -1,0 +1,12 @@
+{
+  "id": "DEC-002",
+  "date": "2026-12-15",
+  "decision": "Allow concurrent revocable device sessions on the existing standard account. Store optional pinned, group and shortcut properties only when selected for a bookmark.",
+  "rationale": "The owner approved independent device revocation and additive bookmark metadata. Existing inline Compose secrets and the mounted data directory must continue to work.",
+  "consequences": [
+    "Password and username updates invalidate other sessions. Current credentials and CSRF verification are required. The current session rotates.",
+    "Legacy session records without device labels remain readable. Expiry and single-account rules remain unchanged.",
+    "Existing bookmarks require no startup conversion. Older clients can drop metadata on their next save. Back up the data before downgrading.",
+    "No new login methods, public sharing, port change or automatic migration."
+  ]
+}
