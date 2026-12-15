@@ -14,7 +14,11 @@
       "priority": "critical",
       "acceptance": [
         "Provide a personal start page with search, weather, bookmarks, setup, and settings.",
-        "Existing documented and reachable behavior remains available unless an approved migration decision says otherwise."
+        "Existing documented and reachable behavior remains available unless an approved migration decision says otherwise.",
+        "Create and save a bookmark once, cancel safely, restore the previous list and navigate up to 200 bookmarks with bounded paging.",
+        "Search local titles, groups, hosts and shortcuts without sending keystrokes to a search provider. Recognize local HTTP and HTTPS addresses.",
+        "Support optional pins, groups and unique shortcuts without rewriting existing links on startup. Preview additive imports before confirmation and export only bookmark data.",
+        "Weather updates are independent of bookmark navigation. Disabled weather makes no forecast requests."
       ],
       "security_critical": false
     },
@@ -24,7 +28,9 @@
       "priority": "critical",
       "acceptance": [
         "Account authentication uses generic errors, rate limits, and a supported password hash.",
-        "Sessions are server-side revocable, rotated, time-bounded, cookie-protected, and CSRF-protected."
+        "Sessions are server-side revocable, rotated, time-bounded, cookie-protected, and CSRF-protected.",
+        "Opening a second device retains the first. List active devices without credentials, allow CSRF-protected individual revocation and rotate sessions on credential changes.",
+        "Password and username updates revoke other sessions. Failed validation leaves the profile and greeting unchanged."
       ],
       "security_critical": true
     },
@@ -34,7 +40,9 @@
       "priority": "high",
       "acceptance": [
         "All user-facing interface text is English.",
-        "The app uses ishiku semantic tokens, shared layout contracts, responsive behavior, and WCAG 2.2 AA interaction."
+        "The app uses ishiku semantic tokens, shared layout contracts, responsive behavior, and WCAG 2.2 AA interaction.",
+        "Device-specific layout, adaptive columns, clock, greeting and new-tab choices persist across reloads without changing another device.",
+        "Both keyboard and pointer users can edit bookmarks, select local suggestions and restore focus after a dialog. Preserve the active theme when saving unrelated settings."
       ],
       "security_critical": false
     },
@@ -44,7 +52,9 @@
       "priority": "high",
       "acceptance": [
         "A fresh clone can build, test, and run without the outer workspace.",
-        "Health checks, persistent data, runtime secrets, backup, restore, and upgrade procedures are verifiable."
+        "Health checks, persistent data, runtime secrets, backup, restore, and upgrade procedures are verifiable.",
+        "Accept directly configured runtime secrets from existing appliance installations, retain the mounted data path, and provide a separate optional environment overlay for CLI deployments.",
+        "Detect stale writes from clients supplying revisions and preserve existing JSON data across restart."
       ],
       "security_critical": true
     },

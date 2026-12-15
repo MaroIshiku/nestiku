@@ -25,7 +25,7 @@ services:
       - NESTIKU_BIND_ADDRESS=0.0.0.0
       - ISHIKU_DATA_DIR=/data
       - ISHIKU_LOG_LEVEL=info
-      - ISHIKU_SETUP_SECRET=replace-with-a-long-random-setup-secret
+      - ISHIKU_SETUP_SECRET=
       - NESTIKU_DATA_DIR=/data
       - NESTIKU_GID=10001
       - NESTIKU_UID=10001

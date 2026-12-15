@@ -19,7 +19,7 @@ const {
   needsPasswordRehash,
   setSessionSecret,
   timingSafeEqualString,
-  verifyPassword
+  verifyPassword,
 } = require('./auth');
 
 const APP = {
@@ -29,7 +29,7 @@ const APP = {
   description: 'Private startpage with search, weather, bookmarks and settings.',
   version: packageInfo.version,
   buildDate: process.env.NESTIKU_BUILD_DATE || 'development',
-  gitSha: process.env.NESTIKU_GIT_SHA || 'development'
+  gitSha: process.env.NESTIKU_GIT_SHA || 'development',
 };
 
 const SEARCH_ENGINES = {
@@ -39,7 +39,7 @@ const SEARCH_ENGINES = {
   kagi: { name: 'Kagi', url: 'https://kagi.com/search', param: 'q', label: 'KAGI' },
   ecosia: { name: 'Ecosia', url: 'https://www.ecosia.org/search', param: 'q', label: 'ECO' },
   google: { name: 'Google', url: 'https://www.google.com/search', param: 'q', label: 'GGL' },
-  bing: { name: 'Bing', url: 'https://www.bing.com/search', param: 'q', label: 'BING' }
+  bing: { name: 'Bing', url: 'https://www.bing.com/search', param: 'q', label: 'BING' },
 };
 
 const DEFAULT_SETTINGS = {
@@ -48,7 +48,7 @@ const DEFAULT_SETTINGS = {
     latitude: 53.55073,
     longitude: 9.99302,
     name: 'Hamburg, Germany',
-    timezone: 'Europe/Berlin'
+    timezone: 'Europe/Berlin',
   },
   weather: { enabled: true, unit: 'celsius', refreshMinutes: 30 },
   display: {
@@ -58,19 +58,40 @@ const DEFAULT_SETTINGS = {
     linkView: 'grid',
     searchEngine: 'duckduckgo',
     theme: 'lavender',
-    mode: 'system'
-  }
+    mode: 'system',
+  },
 };
 
 const DEFAULT_LINKS = { links: [] };
-const DEFAULT_AUTH = { username: '', displayName: '', email: '', passwordHash: null, setupCompleted: false, createdAt: null };
+const DEFAULT_AUTH = {
+  username: '',
+  displayName: '',
+  email: '',
+  passwordHash: null,
+  setupCompleted: false,
+  createdAt: null,
+};
 const THEMES = ['lavender', 'mint', 'sky', 'amber', 'rose', 'graphite'];
 const MODES = ['system', 'light', 'dark'];
-const PLACEHOLDER_PASSWORDS = new Set(['admin', 'password', 'passwort', 'changeme', 'change-me', '123456', '123456789', 'ishiku', 'nestiku']);
+const PLACEHOLDER_PASSWORDS = new Set([
+  'admin',
+  'password',
+  'passwort',
+  'changeme',
+  'change-me',
+  '123456',
+  '123456789',
+  'ishiku',
+  'nestiku',
+]);
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
-const HOST = resolveListenHost(process.env.NESTIKU_BIND_ADDRESS || process.env.LISTEN_HOST || process.env.BIND_ADDRESS || process.env.HOST || '0.0.0.0');
-const DATA_DIR = process.env.NESTIKU_DATA_DIR || process.env.ISHIKU_DATA_DIR || process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const HOST = resolveListenHost(
+  process.env.NESTIKU_BIND_ADDRESS || process.env.LISTEN_HOST || process.env.BIND_ADDRESS || process.env.HOST ||
+    '0.0.0.0',
+);
+const DATA_DIR = process.env.NESTIKU_DATA_DIR || process.env.ISHIKU_DATA_DIR || process.env.DATA_DIR ||
+  path.join(__dirname, '..', 'data');
 const ICON_DIR = path.join(DATA_DIR, 'icons');
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const COOKIE_NAME = 'nestiku_session';
@@ -88,6 +109,24 @@ const sessionsStore = new JsonStore(path.join(DATA_DIR, 'sessions.json'), { sess
 const auditStore = new JsonStore(path.join(DATA_DIR, 'audit.json'), { events: [] });
 const loginAttempts = new Map();
 
+// Serialize full read-modify-write cycles, including checks against earlier revisions.
+function serial() {
+  let tail = Promise.resolve();
+  return (work) => {
+    const next = tail.then(work);
+    tail = next.catch(() => {});
+    return next;
+  };
+}
+
+function revision(doc) {
+  return crypto.createHash('sha256').update(JSON.stringify(doc)).digest('hex');
+}
+
+const accountChange = serial();
+const sessionChange = serial();
+const linkChange = serial();
+const auditChange = serial();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 'loopback, linklocal, uniquelocal');
@@ -100,10 +139,16 @@ app.use(express.json({ limit: '512kb' }));
 app.use(cookieParser());
 app.use(securityHeaders);
 
-app.get('/healthz', (req, res) => res.json({ ok: true, app: APP.id }));
-app.get('/readyz', async (req, res) => {
+app.get('/healthz', (_req, res) => res.json({ ok: true, app: APP.id }));
+app.get('/readyz', async (_req, res) => {
   try {
-    await Promise.all([authStore.read(), linksStore.read(), settingsStore.read()]);
+    await Promise.all([
+      authStore.read(),
+      linksStore.read(),
+      settingsStore.read(),
+      sessionsStore.read(),
+      fs.access(DATA_DIR, fs.constants.W_OK),
+    ]);
     res.json({ ok: true, app: APP.id, data: 'ready' });
   } catch {
     res.status(503).json({ ok: false, data: 'not-ready' });
@@ -118,212 +163,350 @@ app.use(express.static(PUBLIC_DIR, {
   setHeaders(res, filePath) {
     if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
     if (/\.(js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
-  }
+  },
 }));
 
-app.get('/api/bootstrap', asyncRoute(async (req, res) => {
-  const [auth, settings] = await Promise.all([ensureAuthState(), settingsStore.read()]);
-  const session = await getSession(req);
-  const authenticated = !!session && session.user === auth.username && hasAdmin(auth);
-  const setup = await getSetupState(auth);
-  res.json({
-    app: APP,
-    setup,
-    authenticated,
-    user: authenticated ? publicUser(auth, settings) : null,
-    csrfToken: authenticated ? session.csrf : null,
-    searchEngines: SEARCH_ENGINES,
-    themes: THEMES,
-    modes: MODES
-  });
-}));
-
-app.post('/api/setup/register', async (req, res) => {
-  try {
-    const auth = await ensureAuthState();
-    if (!isSetupRequired(auth)) return sendError(req, res, 409, 'SETUP_COMPLETE', 'Setup is already complete.');
-    const rateKey = `setup:${req.ip || req.socket.remoteAddress || '-'}`;
-    if (isLoginRateLimited(rateKey)) {
-      await audit(req, 'setup_register', clean(req.body && req.body.username, 64) || 'admin', 'blocked');
-      return sendError(req, res, 429, 'SETUP_RATE_LIMITED', 'Setup is temporarily unavailable. Try again later.');
-    }
-
-    const setupSecret = await readSetupSecret();
-    if (!setupSecret.configured) return sendError(req, res, 503, 'SETUP_NOT_CONFIGURED', setupSecret.error);
-
-    const body = req.body || {};
-    if (!timingSafeEqualString(body.setupSecret, setupSecret.value)) {
-      recordFailedLogin(rateKey);
-      await audit(req, 'setup_register', clean(body.username, 64) || 'admin', 'failure');
-      await delay(350);
-      return sendError(req, res, 401, 'SETUP_AUTH_FAILED', 'Setup secret is incorrect.');
-    }
-
-    const username = clean(body.username, 64);
-    const displayName = clean(body.displayName, 80);
-    const email = clean(body.email, 160);
-    const password = String(body.password || '');
-    const passwordConfirm = String(body.passwordConfirm || '');
-
-    if (!username) throw new Error('Admin username is required.');
-    if (!displayName) throw new Error('Display name is required.');
-    validatePassword({ password, passwordConfirm, username, setupSecret: setupSecret.value });
-
-    const nextAuth = {
-      username,
-      displayName,
-      email,
-      passwordHash: await hashPassword(password),
-      setupCompleted: true,
-      createdAt: new Date().toISOString()
-    };
-    await authStore.write(nextAuth);
-    const settings = await settingsStore.read();
-    settings.name = displayName;
-    await settingsStore.write(validateSettings(settings));
-    loginAttempts.delete(rateKey);
-    const session = await setSessionCookie(req, res, username);
-    await audit(req, 'setup_register', username, 'success', username);
-    res.json({ ok: true, csrfToken: session.csrf });
-  } catch (error) {
-    await audit(req, 'setup_register', clean(req.body && req.body.username, 64) || 'admin', 'failure');
-    sendError(req, res, 400, 'SETUP_INVALID', error.message);
-  }
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
 });
 
-app.post('/api/login', asyncRoute(async (req, res) => {
-  const auth = await ensureAuthState();
-  if (isSetupRequired(auth)) return sendError(req, res, 428, 'SETUP_REQUIRED', 'Setup required.');
-  const { username, password } = req.body || {};
-  const rateKey = loginRateKey(req, username);
-  if (isLoginRateLimited(rateKey)) {
-    await audit(req, 'sign_in', clean(username, 160) || 'unknown', 'blocked');
-    return sendError(req, res, 429, 'AUTH_RATE_LIMITED', 'Sign-in is temporarily unavailable. Try again later.');
-  }
-  if (typeof username !== 'string' || typeof password !== 'string') {
-    recordFailedLogin(rateKey);
-    await audit(req, 'sign_in', clean(username, 160) || 'unknown', 'failure');
-    await delay(350);
-    return sendError(req, res, 401, 'AUTH_INVALID', 'Invalid username or password.');
-  }
-  const ok = adminLoginNameMatches(auth, username) && await verifyPassword(password, auth.passwordHash);
-  if (!ok) {
-    recordFailedLogin(rateKey);
-    await audit(req, 'sign_in', clean(username, 160) || 'unknown', 'failure');
-    await delay(350);
-    return sendError(req, res, 401, 'AUTH_INVALID', 'Invalid username or password.');
-  }
-  loginAttempts.delete(rateKey);
-  if (needsPasswordRehash(auth.passwordHash)) {
-    auth.passwordHash = await hashPassword(password);
-    await authStore.write(auth);
-  }
-  const session = await setSessionCookie(req, res, auth.username);
-  await audit(req, 'sign_in', auth.username, 'success', auth.username);
-  res.json({ ok: true, csrfToken: session.csrf });
-}));
+app.get(
+  '/api/bootstrap',
+  asyncRoute(async (req, res) => {
+    const [auth, settings] = await Promise.all([ensureAuthState(), settingsStore.read()]);
+    const session = await getSession(req);
+    const authenticated = !!session && session.user === auth.username && hasAdmin(auth);
+    const setup = await getSetupState(auth);
+    res.json({
+      app: APP,
+      setup,
+      authenticated,
+      user: authenticated ? publicUser(auth, settings) : null,
+      csrfToken: authenticated ? session.csrf : null,
+      searchEngines: SEARCH_ENGINES,
+      themes: THEMES,
+      modes: MODES,
+    });
+  }),
+);
 
-app.post('/api/logout', requireAuth, requireCsrf, asyncRoute(async (req, res) => {
-  await revokeSession(req);
-  await audit(req, 'session_revoke', req.authUser || 'admin', 'success', req.authUser || 'admin');
-  res.clearCookie(COOKIE_NAME, cookieOptions(req));
-  res.json({ ok: true });
-}));
+app.post(
+  '/api/setup/register',
+  asyncRoute((req, res) =>
+    accountChange(async () => {
+      try {
+        const auth = await ensureAuthState();
+        if (!isSetupRequired(auth)) return sendError(req, res, 409, 'SETUP_COMPLETE', 'Setup is already complete.');
+        const rateKey = `setup:${req.ip || req.socket.remoteAddress || '-'}`;
+        if (isLoginRateLimited(rateKey)) {
+          await audit(req, 'setup_register', clean(req.body && req.body.username, 64) || 'admin', 'blocked');
+          return sendError(req, res, 429, 'SETUP_RATE_LIMITED', 'Setup is temporarily unavailable. Try again later.');
+        }
 
-app.get('/api/data', requireAuth, asyncRoute(async (req, res) => {
-  const [auth, settings, linksDoc] = await Promise.all([authStore.read(), settingsStore.read(), linksStore.read()]);
-  res.json({
-    app: APP,
-    user: publicUser(auth, settings),
-    settings,
-    links: linksDoc.links || [],
-    searchEngines: SEARCH_ENGINES,
-    themes: THEMES,
-    modes: MODES
-  });
-}));
+        const setupSecret = await readSetupSecret();
+        if (!setupSecret.configured) return sendError(req, res, 503, 'SETUP_NOT_CONFIGURED', setupSecret.error);
+
+        const body = req.body || {};
+        if (!timingSafeEqualString(body.setupSecret, setupSecret.value)) {
+          recordFailedLogin(rateKey);
+          await audit(req, 'setup_register', clean(body.username, 64) || 'admin', 'failure');
+          await delay(350);
+          return sendError(req, res, 401, 'SETUP_AUTH_FAILED', 'Setup secret is incorrect.');
+        }
+
+        const username = clean(body.username, 64);
+        const displayName = clean(body.displayName, 80);
+        const email = clean(body.email, 160);
+        const password = String(body.password || '');
+        const passwordConfirm = String(body.passwordConfirm || '');
+
+        if (!username) throw new Error('Admin username is required.');
+        if (!displayName) throw new Error('Display name is required.');
+        validatePassword({ password, passwordConfirm, username, setupSecret: setupSecret.value });
+
+        const nextAuth = {
+          username,
+          displayName,
+          email,
+          passwordHash: await hashPassword(password),
+          setupCompleted: true,
+          createdAt: new Date().toISOString(),
+        };
+        await authStore.write(nextAuth);
+        const settings = await settingsStore.read();
+        settings.name = displayName;
+        await settingsStore.write(validateSettings(settings));
+        loginAttempts.delete(rateKey);
+        const session = await setSessionCookie(req, res, username);
+        await audit(req, 'setup_register', username, 'success', username);
+        res.json({ ok: true, csrfToken: session.csrf });
+      } catch (error) {
+        await audit(req, 'setup_register', clean(req.body && req.body.username, 64) || 'admin', 'failure');
+        sendError(req, res, 400, 'SETUP_INVALID', error.message);
+      }
+    })
+  ),
+);
+
+app.post(
+  '/api/login',
+  asyncRoute((req, res) =>
+    accountChange(async () => {
+      const auth = await ensureAuthState();
+      if (isSetupRequired(auth)) return sendError(req, res, 428, 'SETUP_REQUIRED', 'Setup required.');
+      const { username, password } = req.body || {};
+      const rateKey = loginRateKey(req, username);
+      if (isLoginRateLimited(rateKey)) {
+        await audit(req, 'sign_in', clean(username, 160) || 'unknown', 'blocked');
+        return sendError(req, res, 429, 'AUTH_RATE_LIMITED', 'Sign-in is temporarily unavailable. Try again later.');
+      }
+      if (typeof username !== 'string' || typeof password !== 'string') {
+        recordFailedLogin(rateKey);
+        await audit(req, 'sign_in', clean(username, 160) || 'unknown', 'failure');
+        await delay(350);
+        return sendError(req, res, 401, 'AUTH_INVALID', 'Invalid username or password.');
+      }
+      const ok = adminLoginNameMatches(auth, username) && await verifyPassword(password, auth.passwordHash);
+      if (!ok) {
+        recordFailedLogin(rateKey);
+        await audit(req, 'sign_in', clean(username, 160) || 'unknown', 'failure');
+        await delay(350);
+        return sendError(req, res, 401, 'AUTH_INVALID', 'Invalid username or password.');
+      }
+      loginAttempts.delete(rateKey);
+      if (needsPasswordRehash(auth.passwordHash)) {
+        auth.passwordHash = await hashPassword(password);
+        await authStore.write(auth);
+      }
+      const session = await setSessionCookie(req, res, auth.username);
+      await audit(req, 'sign_in', auth.username, 'success', auth.username);
+      res.json({ ok: true, csrfToken: session.csrf });
+    })
+  ),
+);
+
+app.post(
+  '/api/logout',
+  requireAuth,
+  requireCsrf,
+  asyncRoute(async (req, res) => {
+    await revokeSession(req);
+    await audit(req, 'session_revoke', req.authUser || 'admin', 'success', req.authUser || 'admin');
+    res.clearCookie(COOKIE_NAME, cookieOptions(req));
+    res.json({ ok: true });
+  }),
+);
+
+app.get(
+  '/api/data',
+  requireAuth,
+  asyncRoute(async (_req, res) => {
+    const [auth, settings, linksDoc] = await Promise.all([authStore.read(), settingsStore.read(), linksStore.read()]);
+    res.json({
+      app: APP,
+      user: publicUser(auth, settings),
+      settings,
+      links: linksDoc.links || [],
+      linksRevision: revision(linksDoc.links || []),
+      settingsRevision: revision(settings),
+      searchEngines: SEARCH_ENGINES,
+      themes: THEMES,
+      modes: MODES,
+    });
+  }),
+);
 
 app.use('/api/admin', requireAuth, requireCsrf);
 
-app.put('/api/admin/settings', async (req, res) => {
-  try {
-    const settings = validateSettings(req.body || {});
-    await settingsStore.write(settings);
-    res.json({ ok: true, settings });
-  } catch (error) {
-    sendError(req, res, 400, 'SETTINGS_INVALID', error.message);
-  }
-});
+function sessionKey(session) {
+  return crypto.createHash('sha256').update('device:' + session.id).digest('hex').slice(0, 32);
+}
 
-app.put('/api/admin/links', async (req, res) => {
-  try {
-    const links = validateLinks(req.body && req.body.links);
-    await linksStore.write({ links });
-    res.json({ ok: true, count: links.length, links });
-  } catch (error) {
-    sendError(req, res, 400, 'LINKS_INVALID', error.message);
-  }
-});
+app.get(
+  '/api/admin/sessions',
+  asyncRoute(async (req, res) => {
+    const { sessions } = await sessionsStore.read();
+    const now = Date.now();
+    res.json({
+      sessions: sessions.filter((s) => s.user === req.authUser && s.expiresAt > now && s.idleExpiresAt > now)
+        .map((s) => ({
+          key: sessionKey(s),
+          current: s.id === req.sessionId,
+          device: s.device || 'Browser',
+          createdAt: s.createdAt,
+          lastSeenAt: s.lastSeenAt,
+          expiresAt: Math.min(s.expiresAt, s.idleExpiresAt),
+        })),
+    });
+  }),
+);
 
-app.get('/api/admin/credentials', asyncRoute(async (req, res) => {
-  const auth = await authStore.read();
-  res.json({ username: auth.username, displayName: auth.displayName || '', email: auth.email || '' });
-}));
+app.delete(
+  '/api/admin/sessions/:key',
+  asyncRoute((req, res) =>
+    sessionChange(async () => {
+      const { sessions } = await sessionsStore.read();
+      const now = Date.now();
+      const active = (s) => s.user === req.authUser && s.idleExpiresAt > now && s.expiresAt > now;
+      if (!sessions.some((s) => active(s) && s.id === req.sessionId)) {
+        return sendError(req, res, 401, 'AUTH_REQUIRED', 'Sign in again.');
+      }
+      const target = sessions.find((s) => active(s) && sessionKey(s) === req.params.key);
+      if (!target || target.id === req.sessionId) {
+        return sendError(req, res, 404, 'SESSION_NOT_FOUND', 'Session unavailable.');
+      }
+      await sessionsStore.write({
+        sessions: sessions.filter((s) => s !== target),
+      });
+      await audit(req, 'session_revoke', req.authUser, 'success', 'other device');
+      res.json({ ok: true });
+    })
+  ),
+);
 
-app.put('/api/admin/credentials', async (req, res) => {
-  try {
+function updateDocument(endpoint, queue, store, isLinks) {
+  app.put(
+    '/api/admin/' + endpoint,
+    asyncRoute((req, res) =>
+      queue(async () => {
+        const input = req.body || {};
+        const active = await getSession(req, false);
+        if (!active || active.id !== req.sessionId) return sendError(req, res, 401, 'AUTH_REQUIRED', 'Sign in again.');
+        const previous = await store.read();
+        const current = isLinks ? previous.links : previous;
+        if (input.revision !== undefined && input.revision !== revision(current)) {
+          return sendError(
+            req,
+            res,
+            409,
+            'STALE_DATA',
+            'Changes were saved elsewhere. Copy your edits before reloading.',
+          );
+        }
+        let value;
+        try {
+          if (!isLinks) validatePreferences(input);
+          value = isLinks ? validateLinks(input.links) : validateSettings(input);
+        } catch (error) {
+          return sendError(req, res, 400, endpoint.toUpperCase() + '_INVALID', error.message);
+        }
+        await store.write(isLinks ? { links: value } : value);
+        res.json({
+          ok: true,
+          [endpoint]: value,
+          revision: revision(value),
+          ...(isLinks ? { count: value.length } : {}),
+        });
+      })
+    ),
+  );
+}
+updateDocument('settings', accountChange, settingsStore, false);
+updateDocument('links', linkChange, linksStore, true);
+
+app.get(
+  '/api/admin/credentials',
+  asyncRoute(async (_req, res) => {
     const auth = await authStore.read();
-    const body = req.body || {};
-    if (!await verifyPassword(String(body.currentPassword || ''), auth.passwordHash)) {
-      await delay(350);
-      await audit(req, 'credentials_change', auth.username, 'failure', auth.username);
-      return sendError(req, res, 401, 'REAUTH_FAILED', 'Current password is incorrect.');
-    }
-    let changed = false;
-    const username = clean(body.username, 64);
-    const displayName = clean(body.displayName, 80);
-    const email = clean(body.email, 160);
-    const password = String(body.password || '');
-    const passwordConfirm = String(body.passwordConfirm || '');
+    res.json({ username: auth.username, displayName: auth.displayName || '', email: auth.email || '' });
+  }),
+);
 
-    if (username && username !== auth.username) {
-      auth.username = username;
-      changed = true;
-    }
-    if (displayName && displayName !== auth.displayName) {
-      auth.displayName = displayName;
-      const settings = await settingsStore.read();
-      settings.name = displayName;
-      await settingsStore.write(validateSettings(settings));
-      changed = true;
-    }
-    if (typeof body.email === 'string' && email !== (auth.email || '')) {
-      auth.email = email;
-      changed = true;
-    }
-    const wantsPasswordChange = body.changePassword === true || body.changePassword === 'true' || body.changePassword === '1';
-    if (wantsPasswordChange) {
-      if (!password || !passwordConfirm) throw new Error('New password and confirmation are required.');
-      validatePassword({ password, passwordConfirm, username: auth.username, setupSecret: '' });
-      auth.passwordHash = await hashPassword(password);
-      changed = true;
-    }
-    if (!changed) return sendError(req, res, 400, 'NO_CHANGE', 'No change was detected.');
-    await authStore.write(auth);
-    const session = await setSessionCookie(req, res, auth.username);
-    await audit(req, wantsPasswordChange ? 'password_change' : 'credentials_change', auth.username, 'success', auth.username);
-    res.json({ ok: true, username: auth.username, csrfToken: session.csrf });
-  } catch (error) {
-    await audit(req, 'credentials_change', req.authUser || 'admin', 'failure', req.authUser || 'admin');
-    sendError(req, res, 400, 'CREDENTIALS_INVALID', error.message);
-  }
-});
+app.put(
+  '/api/admin/credentials',
+  asyncRoute((req, res) =>
+    accountChange(async () => {
+      try {
+        const active = await getSession(req, false);
+        if (!active || active.id !== req.sessionId) return sendError(req, res, 401, 'AUTH_REQUIRED', 'Sign in again.');
+        const auth = await authStore.read();
+        const body = req.body || {};
+        if (!await verifyPassword(String(body.currentPassword || ''), auth.passwordHash)) {
+          await delay(350);
+          await audit(req, 'credentials_change', auth.username, 'failure', auth.username);
+          return sendError(req, res, 401, 'REAUTH_FAILED', 'Current password is incorrect.');
+        }
+        const previousUsername = auth.username;
+        const previousName = auth.displayName;
+        let changed = false;
+        const username = clean(body.username, 64);
+        const displayName = clean(body.displayName, 80);
+        const email = clean(body.email, 160);
+        const password = String(body.password || '');
+        const passwordConfirm = String(body.passwordConfirm || '');
+
+        if (username && username !== auth.username) {
+          auth.username = username;
+          changed = true;
+        }
+        if (displayName && displayName !== auth.displayName) {
+          auth.displayName = displayName;
+          changed = true;
+        }
+        if (typeof body.email === 'string' && email !== (auth.email || '')) {
+          auth.email = email;
+          changed = true;
+        }
+        const wantsPasswordChange = body.changePassword === true || body.changePassword === 'true' ||
+          body.changePassword === '1';
+        if (
+          !wantsPasswordChange && (password || passwordConfirm) && body.changePassword !== false &&
+          body.changePassword !== 'false'
+        ) {
+          throw new Error('Reload the account form before changing your password.');
+        }
+        if (wantsPasswordChange) {
+          if (!password || !passwordConfirm) throw new Error('New password and confirmation are required.');
+          validatePassword({ password, passwordConfirm, username: auth.username, setupSecret: '' });
+          auth.passwordHash = await hashPassword(password);
+          changed = true;
+        }
+        if (!changed) return sendError(req, res, 400, 'NO_CHANGE', 'No change was detected.');
+        const previous = await settingsStore.read();
+        const followName = previousName !== auth.displayName && previous.name === previousName;
+        const invalidate = wantsPasswordChange || previousUsername !== auth.username;
+        // Revoke first. A failed session write must never leave older sessions valid after a credential change.
+        if (invalidate) {
+          await sessionChange(async () => {
+            const doc = await sessionsStore.read();
+            if (!doc.sessions.some((s) => s.id === req.sessionId)) throw new Error('Sign in again.');
+            await sessionsStore.write({
+              sessions: doc.sessions.filter((s) => s.id === req.sessionId || s.user !== previousUsername),
+            });
+          });
+        }
+        if (followName) await settingsStore.write({ ...previous, name: auth.displayName });
+        try {
+          await authStore.write(auth);
+        } catch (error) {
+          if (followName) await settingsStore.write(previous);
+          throw error;
+        }
+        const session = await setSessionCookie(req, res, auth.username, invalidate ? previousUsername : null);
+        await audit(
+          req,
+          wantsPasswordChange ? 'password_change' : 'credentials_change',
+          auth.username,
+          'success',
+          auth.username,
+        );
+        res.json({ ok: true, username: auth.username, csrfToken: session.csrf });
+      } catch (error) {
+        await audit(req, 'credentials_change', req.authUser || 'admin', 'failure', req.authUser || 'admin');
+        sendError(req, res, 400, 'CREDENTIALS_INVALID', error.message);
+      }
+    })
+  ),
+);
 
 app.get('/api/admin/geocode', async (req, res) => {
   const q = clean(req.query.q, 80);
   if (!q) return sendError(req, res, 400, 'SEARCH_REQUIRED', 'Search term is required.');
   try {
-    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=en&format=json`;
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${
+      encodeURIComponent(q)
+    }&count=6&language=en&format=json`;
     const response = await fetchWithTimeout(url, { headers: { 'User-Agent': `nestiku/${APP.version}` } });
     if (!response.ok) throw new Error(`Geocoding HTTP ${response.status}`);
     const data = await response.json();
@@ -335,10 +518,10 @@ app.get('/api/admin/geocode', async (req, res) => {
         latitude: item.latitude,
         longitude: item.longitude,
         timezone: item.timezone,
-        label: [item.name, item.admin1, item.country].filter(Boolean).join(', ')
-      }))
+        label: [item.name, item.admin1, item.country].filter(Boolean).join(', '),
+      })),
     });
-  } catch (error) {
+  } catch {
     sendError(req, res, 502, 'GEOCODE_FAILED', 'Location lookup failed.');
   }
 });
@@ -365,16 +548,38 @@ app.use((error, req, res, next) => {
   return sendError(req, res, 500, 'INTERNAL_ERROR', 'An unexpected error occurred.');
 });
 
-ensureSessionSecret()
-  .then(() => ensureAuthState())
-  .then(() => app.listen(PORT, HOST, () => console.log(`Nestiku listening on http://${HOST}:${PORT}`)))
-  .catch((error) => {
+async function initialize() {
+  await ensureSessionSecret();
+  await Promise.all([
+    ensureAuthState(),
+    linksStore.read(),
+    settingsStore.read(),
+    sessionsStore.read(),
+    auditStore.read(),
+  ]);
+}
+module.exports = { app, initialize };
+
+if (require.main === module) {
+  initialize().then(() => {
+    const server = app.listen(PORT, HOST, () => console.log(`Nestiku listening on http://${HOST}:${PORT}`));
+    const stop = () =>
+      server.close(async () => {
+        await Promise.all([accountChange, linkChange, sessionChange, auditChange].map((queue) => queue(() => {})));
+      });
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
+  }).catch((error) => {
     console.error(error);
     process.exit(1);
   });
+}
 
 async function ensureSessionSecret() {
   const envSecret = clean(process.env.SESSION_SECRET, 500);
+  if (envSecret === 'replace-with-a-long-random-session-secret') {
+    throw new Error('Replace the example SESSION_SECRET or leave it empty for a persistent generated secret.');
+  }
   if (envSecret) {
     setSessionSecret(envSecret);
     return;
@@ -402,21 +607,28 @@ async function ensureSessionSecret() {
     if (existing.length < 32) throw new Error('Persistent session secret is invalid.');
     setSessionSecret(existing);
   }
-  if (IS_PROD) console.warn('SESSION_SECRET is missing; Nestiku is using an automatically generated persistent secret from /data/session_secret.');
+  if (IS_PROD) {
+    console.warn(
+      'SESSION_SECRET is missing; Nestiku is using an automatically generated persistent secret from /data/session_secret.',
+    );
+  }
 }
 
 function securityHeaders(req, res, next) {
-  res.setHeader('Content-Security-Policy', [
-    "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self'",
-    "img-src 'self' data: https:",
-    "connect-src 'self' https://api.open-meteo.com",
-    "object-src 'none'",
-    "base-uri 'self'",
-    "frame-ancestors 'none'",
-    "form-action 'self'"
-  ].join('; '));
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self'",
+      "img-src 'self' data: https:",
+      "connect-src 'self' https://api.open-meteo.com",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'",
+      "form-action 'self'",
+    ].join('; '),
+  );
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -466,13 +678,17 @@ async function readSetupSecret() {
   const filePath = explicitFile || defaultFile;
   try {
     const value = (await fs.readFile(filePath, 'utf8')).trim();
-    if (value) return { configured: true, value };
+    if (value && value !== 'replace-with-a-long-random-setup-secret') return { configured: true, value };
+    if (value) return { configured: false, error: 'Replace the example setup secret before first use.' };
     return { configured: false, error: 'Setup secret file is empty.' };
   } catch (error) {
     if (explicitFile) return { configured: false, error: 'Setup secret file is not readable.' };
     if (error.code !== 'ENOENT') return { configured: false, error: 'Setup secret file is not readable.' };
   }
   const envSecret = clean(process.env.ISHIKU_SETUP_SECRET, 500);
+  if (envSecret === 'replace-with-a-long-random-setup-secret') {
+    return { configured: false, error: 'Replace the example setup secret before first use.' };
+  }
   if (envSecret) return { configured: true, value: envSecret };
   return { configured: false, error: 'ISHIKU_SETUP_SECRET_FILE or ISHIKU_SETUP_SECRET is missing.' };
 }
@@ -484,6 +700,7 @@ async function requireAuth(req, res, next) {
     const session = await getSession(req);
     if (session && session.user === auth.username) {
       req.authUser = auth.username;
+      req.sessionId = session.id;
       return next();
     }
     return sendError(req, res, 401, 'AUTH_REQUIRED', 'Authentication required.');
@@ -504,62 +721,85 @@ async function requireCsrf(req, res, next) {
   }
 }
 
-async function getSession(req, touch = true) {
-  const token = req.cookies && req.cookies[COOKIE_NAME];
-  if (!token || typeof token !== 'string') return null;
-  const id = hashSessionToken(token);
-  const now = Date.now();
-  const doc = await sessionsStore.read();
-  const sessions = Array.isArray(doc.sessions) ? doc.sessions : [];
-  const active = sessions.filter((item) => item && item.expiresAt > now && item.idleExpiresAt > now);
-  const session = active.find((item) => item.id === id) || null;
-  let changed = active.length !== sessions.length;
-  if (session && touch && now - session.lastSeenAt >= SESSION_TOUCH_INTERVAL_MS) {
-    session.lastSeenAt = now;
-    session.idleExpiresAt = Math.min(session.expiresAt, now + SESSION_IDLE_AGE_MS);
-    changed = true;
-  }
-  if (changed) await sessionsStore.write({ sessions: active });
-  return session;
-}
-
-async function revokeSession(req) {
-  const token = req.cookies && req.cookies[COOKIE_NAME];
-  if (!token || typeof token !== 'string') return;
-  const id = hashSessionToken(token);
-  const doc = await sessionsStore.read();
-  const sessions = (Array.isArray(doc.sessions) ? doc.sessions : []).filter((item) => item.id !== id);
-  await sessionsStore.write({ sessions });
-}
-
-async function setSessionCookie(req, res, username) {
-  await revokeSession(req);
-  const token = createSessionToken();
-  const now = Date.now();
-  const session = {
-    id: hashSessionToken(token),
-    user: username,
-    csrf: createSessionToken(),
-    createdAt: now,
-    lastSeenAt: now,
-    idleExpiresAt: now + SESSION_IDLE_AGE_MS,
-    expiresAt: now + SESSION_MAX_AGE_MS
-  };
-  const doc = await sessionsStore.read();
-  const sessions = (Array.isArray(doc.sessions) ? doc.sessions : [])
-    .filter((item) => item && item.expiresAt > now && item.idleExpiresAt > now && item.user !== username);
-  sessions.push(session);
-  await sessionsStore.write({ sessions });
-  res.cookie(COOKIE_NAME, token, {
-    ...cookieOptions(req),
-    maxAge: SESSION_MAX_AGE_MS
+function getSession(req, touch = true) {
+  return sessionChange(async () => {
+    const token = req.cookies && req.cookies[COOKIE_NAME];
+    if (!token || typeof token !== 'string') return null;
+    const id = hashSessionToken(token);
+    const now = Date.now();
+    const doc = await sessionsStore.read();
+    const sessions = Array.isArray(doc.sessions) ? doc.sessions : [];
+    const active = sessions.filter((item) => item && item.expiresAt > now && item.idleExpiresAt > now);
+    const session = active.find((item) => item.id === id) || null;
+    let changed = active.length !== sessions.length;
+    if (session && touch && now - session.lastSeenAt >= SESSION_TOUCH_INTERVAL_MS) {
+      session.lastSeenAt = now;
+      session.idleExpiresAt = Math.min(session.expiresAt, now + SESSION_IDLE_AGE_MS);
+      changed = true;
+    }
+    if (changed) await sessionsStore.write({ sessions: active });
+    return session;
   });
-  return session;
+}
+
+function revokeSession(req) {
+  return sessionChange(async () => {
+    const token = req.cookies && req.cookies[COOKIE_NAME];
+    if (!token || typeof token !== 'string') return;
+    const id = hashSessionToken(token);
+    const doc = await sessionsStore.read();
+    const sessions = (Array.isArray(doc.sessions) ? doc.sessions : []).filter((item) => item.id !== id);
+    await sessionsStore.write({ sessions });
+  });
+}
+
+function setSessionCookie(req, res, username, resetUser = null) {
+  return sessionChange(async () => {
+    const previous = req.cookies?.[COOKIE_NAME];
+    const previousId = previous ? hashSessionToken(previous) : null;
+    const agent = req.get('user-agent') || '';
+    const browser = /Firefox/i.test(agent)
+      ? 'Firefox'
+      : /Edg/i.test(agent)
+      ? 'Edge'
+      : /Chrome/i.test(agent)
+      ? 'Chrome'
+      : /Safari/i.test(agent)
+      ? 'Safari'
+      : 'Browser';
+    const os = ['Android', 'iPhone', 'iPad', 'Windows', 'Macintosh', 'Linux'].find((name) => agent.includes(name));
+    const token = createSessionToken();
+    const now = Date.now();
+    const session = {
+      id: hashSessionToken(token),
+      user: username,
+      device: os ? browser + ' · ' + os : browser,
+      csrf: createSessionToken(),
+      createdAt: now,
+      lastSeenAt: now,
+      idleExpiresAt: now + SESSION_IDLE_AGE_MS,
+      expiresAt: now + SESSION_MAX_AGE_MS,
+    };
+    const doc = await sessionsStore.read();
+    const sessions = (Array.isArray(doc.sessions) ? doc.sessions : [])
+      .filter((item) =>
+        item && item.expiresAt > now && item.idleExpiresAt > now && item.id !== previousId &&
+        (!resetUser || (item.user !== resetUser && item.user !== username))
+      );
+    sessions.push(session);
+    await sessionsStore.write({ sessions });
+    res.cookie(COOKIE_NAME, token, {
+      ...cookieOptions(req),
+      maxAge: SESSION_MAX_AGE_MS,
+    });
+    return session;
+  });
 }
 
 function cookieOptions(req) {
   const sameSite = normalizeSameSite(process.env.NESTIKU_COOKIE_SAMESITE || process.env.COOKIE_SAMESITE || 'lax');
-  const secure = req.secure || sameSite === 'none' || parseBoolean(process.env.NESTIKU_COOKIE_SECURE || process.env.COOKIE_SECURE);
+  const secure = req.secure || sameSite === 'none' ||
+    parseBoolean(process.env.NESTIKU_COOKIE_SECURE || process.env.COOKIE_SECURE);
   return { httpOnly: true, sameSite, secure, path: '/' };
 }
 
@@ -592,9 +832,7 @@ function isLoginRateLimited(key) {
 function recordFailedLogin(key) {
   const now = Date.now();
   const current = loginAttempts.get(key);
-  const entry = !current || now - current.startedAt >= LOGIN_WINDOW_MS
-    ? { count: 0, startedAt: now }
-    : current;
+  const entry = !current || now - current.startedAt >= LOGIN_WINDOW_MS ? { count: 0, startedAt: now } : current;
   entry.count += 1;
   loginAttempts.set(key, entry);
 }
@@ -609,29 +847,31 @@ function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
-async function audit(req, action, actor, result, target = 'nestiku') {
-  try {
-    const doc = await auditStore.read();
-    const events = Array.isArray(doc.events) ? doc.events : [];
-    events.push({
-      time: new Date().toISOString(),
-      requestId: req.requestId,
-      action,
-      actor: clean(actor, 160) || 'unknown',
-      target: clean(target, 160) || 'nestiku',
-      result
-    });
-    await auditStore.write({ events: events.slice(-2000) });
-  } catch (error) {
-    console.error(`[${req.requestId}] Failed to write security audit event:`, error.message);
-  }
+function audit(req, action, actor, result, target = 'nestiku') {
+  return auditChange(async () => {
+    try {
+      const doc = await auditStore.read();
+      const events = Array.isArray(doc.events) ? doc.events : [];
+      events.push({
+        time: new Date().toISOString(),
+        requestId: req.requestId,
+        action,
+        actor: clean(actor, 160) || 'unknown',
+        target: clean(target, 160) || 'nestiku',
+        result,
+      });
+      await auditStore.write({ events: events.slice(-2000) });
+    } catch (error) {
+      console.error(`[${req.requestId}] Failed to write security audit event:`, error.message);
+    }
+  });
 }
 
 function publicUser(auth, settings) {
   return {
     username: auth.username,
     displayName: auth.displayName || settings.name || auth.username,
-    email: auth.email || ''
+    email: auth.email || '',
   };
 }
 
@@ -656,7 +896,9 @@ function validateSettings(input) {
     if (Number.isFinite(lat) && lat >= -90 && lat <= 90) out.location.latitude = lat;
     if (Number.isFinite(lon) && lon >= -180 && lon <= 180) out.location.longitude = lon;
     if (typeof input.location.name === 'string') out.location.name = input.location.name.trim().slice(0, 120);
-    if (typeof input.location.timezone === 'string') out.location.timezone = input.location.timezone.trim().slice(0, 80);
+    if (typeof input.location.timezone === 'string') {
+      out.location.timezone = input.location.timezone.trim().slice(0, 80);
+    }
   }
   if (input.weather && typeof input.weather === 'object') {
     out.weather.enabled = !!input.weather.enabled;
@@ -667,7 +909,9 @@ function validateSettings(input) {
   if (input.display && typeof input.display === 'object') {
     const perPage = parseInt(input.display.linksPerPage, 10);
     if ([4, 6, 8, 9, 12].includes(perPage)) out.display.linksPerPage = perPage;
-    if (['2x2', '3x2', '3x3', '3x4'].includes(input.display.gridPreset)) out.display.gridPreset = input.display.gridPreset;
+    if (['2x2', '3x2', '4x2', '3x3', '3x4'].includes(input.display.gridPreset)) {
+      out.display.gridPreset = input.display.gridPreset;
+    } else if (perPage === 8) out.display.gridPreset = '4x2';
     const listPerPage = parseInt(input.display.listPerPage, 10);
     if (Number.isInteger(listPerPage) && listPerPage >= 1 && listPerPage <= 15) out.display.listPerPage = listPerPage;
     if (['grid', 'list'].includes(input.display.linkView)) out.display.linkView = input.display.linkView;
@@ -681,14 +925,31 @@ function validateSettings(input) {
 function validateLinks(input) {
   if (!Array.isArray(input)) throw new Error('Links must be an array.');
   if (input.length > 200) throw new Error('A maximum of 200 links is allowed.');
+  const shortcuts = new Set();
   return input.map((item, index) => {
     if (!item || typeof item !== 'object') throw new Error(`Link ${index + 1}: invalid item.`);
     const title = clean(item.title, 100);
     const url = parseHttpUrl(item.url, `Link ${index + 1}: URL`).toString();
     if (!title) throw new Error(`Link ${index + 1}: title is required.`);
-    const color = Number.isInteger(item.color) && item.color >= 0 && item.color <= 9 ? item.color : domainColorIndex(url);
+    const color = Number.isInteger(item.color) && item.color >= 0 && item.color <= 9
+      ? item.color
+      : domainColorIndex(url);
     const icon = clean(item.icon, 260) || initials(title);
-    return { title, url, icon, color };
+    const result = { title, url, icon, color };
+    const group = clean(item.group, 48);
+    const shortcut = clean(item.shortcut, 21).toLowerCase();
+    if (item.pinned === true) result.pinned = true;
+    if (group) result.group = group;
+    if (shortcut) {
+      if (!/^[a-z0-9_-]{1,20}$/.test(shortcut) || shortcuts.has(shortcut)) {
+        throw new Error(
+          `Link ${index + 1}: choose a unique shortcut of up to 20 letters, digits, underscores or hyphens.`,
+        );
+      }
+      shortcuts.add(shortcut);
+      result.shortcut = shortcut;
+    }
+    return result;
   });
 }
 
@@ -732,7 +993,7 @@ function initials(value) {
   return (parts[0] || 'N').slice(0, 2).toUpperCase();
 }
 
-async function fetchWithTimeout(url, options = {}) {
+function fetchWithTimeout(url, options = {}) {
   return fetch(url, { ...options, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 }
 
@@ -742,11 +1003,12 @@ async function fetchPublicWithTimeout(rawUrl, options = {}, redirects = 3) {
   const response = await fetch(url, {
     ...options,
     redirect: 'manual',
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    signal: options.signal || AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if ([301, 302, 303, 307, 308].includes(response.status) && redirects > 0) {
     const location = response.headers.get('location');
     if (!location) return response;
+    await response.body?.cancel();
     return fetchPublicWithTimeout(new URL(location, url).toString(), options, redirects - 1);
   }
   return response;
@@ -756,33 +1018,40 @@ async function cacheFavicon(rawUrl) {
   const pageUrl = parseHttpUrl(rawUrl);
   await assertPublicHostname(pageUrl.hostname);
   const host = pageUrl.hostname.replace(/^www\./, '').toLowerCase();
-  const base = crypto.createHash('sha256').update(host).digest('hex').slice(0, 24);
-  const candidates = await faviconCandidates(pageUrl);
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const candidates = await faviconCandidates(pageUrl, signal);
   for (let index = 0; index < candidates.length; index += 1) {
+    if (signal.aborted) break;
     const candidate = candidates[index];
     try {
       const response = await fetchPublicWithTimeout(candidate, {
+        signal,
         headers: {
           Accept: 'image/avif,image/webp,image/png,image/svg+xml,image/jpeg,image/x-icon,*/*;q=0.5',
-          'User-Agent': `nestiku/${APP.version}`
-        }
+          'User-Agent': `nestiku/${APP.version}`,
+        },
       });
-      if (!response.ok) continue;
+      if (!response.ok) {
+        await response.body?.cancel();
+        continue;
+      }
       const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       const ext = iconExt(type, candidate);
-      if (!ext) continue;
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length > ICON_MAX_BYTES) continue;
+      if (!ext) {
+        await response.body?.cancel();
+        continue;
+      }
+      const buffer = await boundedBody(response, ICON_MAX_BYTES);
       await fs.mkdir(ICON_DIR, { recursive: true });
-      const file = `${base}-${index}.${ext}`;
+      const file = crypto.createHash('sha256').update(buffer).digest('hex') + '.' + ext;
       await fs.writeFile(path.join(ICON_DIR, file), buffer);
       return { icon: `/user-icons/${file}`, color: domainColorIndex(pageUrl.toString()), domain: host };
-    } catch {}
+    } catch { /* Continue with the remaining icon candidates. */ }
   }
   return { icon: '', color: domainColorIndex(pageUrl.toString()), domain: host };
 }
 
-async function faviconCandidates(pageUrl) {
+async function faviconCandidates(pageUrl, signal) {
   const seen = new Set();
   const candidates = [];
   const add = (value) => {
@@ -794,17 +1063,19 @@ async function faviconCandidates(pageUrl) {
         seen.add(key);
         candidates.push(url);
       }
-    } catch {}
+    } catch { /* Continue with the remaining icon candidates. */ }
   };
 
-  let manifestUrls = [];
+  const manifestUrls = [];
   try {
     const response = await fetchPublicWithTimeout(pageUrl, {
-      headers: { Accept: 'text/html,*/*;q=0.2', 'User-Agent': `nestiku/${APP.version}` }
+      signal,
+      headers: { Accept: 'text/html,*/*;q=0.2', 'User-Agent': `nestiku/${APP.version}` },
     });
     const type = (response.headers.get('content-type') || '').toLowerCase();
-    if (response.ok && type.includes('text/html')) {
-      const html = Buffer.from(await response.arrayBuffer()).slice(0, 256 * 1024).toString('utf8');
+    if (!response.ok || !type.includes('text/html')) await response.body?.cancel();
+    else {
+      const html = (await boundedBody(response, 256 * 1024)).toString('utf8');
       for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
         const tag = match[0];
         const rel = attrValue(tag, 'rel').toLowerCase();
@@ -813,19 +1084,27 @@ async function faviconCandidates(pageUrl) {
         if (href && /\bmanifest\b/.test(rel)) manifestUrls.push(new URL(href, pageUrl));
       }
     }
-  } catch {}
+  } catch { /* Continue with the remaining icon candidates. */ }
 
   for (const manifestUrl of manifestUrls.slice(0, 3)) {
+    if (signal.aborted) break;
     try {
       const response = await fetchPublicWithTimeout(manifestUrl, {
-        headers: { Accept: 'application/manifest+json,application/json,*/*;q=0.2', 'User-Agent': `nestiku/${APP.version}` }
+        signal,
+        headers: {
+          Accept: 'application/manifest+json,application/json,*/*;q=0.2',
+          'User-Agent': `nestiku/${APP.version}`,
+        },
       });
-      if (!response.ok) continue;
-      const manifest = JSON.parse(Buffer.from(await response.arrayBuffer()).slice(0, 128 * 1024).toString('utf8'));
+      if (!response.ok) {
+        await response.body?.cancel();
+        continue;
+      }
+      const manifest = JSON.parse((await boundedBody(response, 128 * 1024)).toString('utf8'));
       for (const item of (Array.isArray(manifest.icons) ? manifest.icons : [])) {
         if (item && item.src) add(new URL(item.src, manifestUrl).toString());
       }
-    } catch {}
+    } catch { /* Continue with the remaining icon candidates. */ }
   }
 
   add('/apple-touch-icon.png');
@@ -845,21 +1124,31 @@ function attrValue(tag, name) {
 
 async function assertPublicHostname(hostname) {
   const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!normalized || normalized === 'localhost' || normalized.endsWith('.localhost')) throw new Error('Local addresses are not allowed for favicons.');
-  const addresses = net.isIP(normalized) ? [{ address: normalized }] : await dns.lookup(normalized, { all: true, verbatim: false });
+  if (!normalized || normalized === 'localhost' || normalized.endsWith('.localhost')) {
+    throw new Error('Local addresses are not allowed for favicons.');
+  }
+  const addresses = net.isIP(normalized)
+    ? [{ address: normalized }]
+    : await dns.lookup(normalized, { all: true, verbatim: false });
   if (!addresses.length) throw new Error('Host could not be resolved.');
-  if (addresses.some((item) => isPrivateAddress(item.address))) throw new Error('Private or local addresses are not allowed for favicons.');
+  if (addresses.some((item) => isPrivateAddress(item.address))) {
+    throw new Error('Private or local addresses are not allowed for favicons.');
+  }
 }
 
 function isPrivateAddress(address) {
   const version = net.isIP(address);
   if (version === 4) {
     const parts = address.split('.').map(Number);
-    return parts[0] === 0 || parts[0] === 10 || parts[0] === 127 || (parts[0] === 169 && parts[1] === 254) || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168) || parts[0] >= 224;
+    return parts[0] === 0 || parts[0] === 10 || parts[0] === 127 || (parts[0] === 169 && parts[1] === 254) ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168) ||
+      parts[0] >= 224;
   }
   if (version === 6) {
     const value = address.toLowerCase();
-    if (value === '::1' || value === '::' || value.startsWith('fc') || value.startsWith('fd') || value.startsWith('fe80:')) return true;
+    if (
+      value === '::1' || value === '::' || value.startsWith('fc') || value.startsWith('fd') || value.startsWith('fe80:')
+    ) return true;
     if (value.startsWith('::ffff:')) return isPrivateAddress(value.replace('::ffff:', ''));
   }
   return false;
@@ -877,4 +1166,42 @@ function iconExt(type, url) {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function validatePreferences({ location, weather }) {
+  for (const [field, limit] of [['latitude', 90], ['longitude', 180]]) {
+    const value = location?.[field];
+    if (
+      value !== undefined && (!['number', 'string'].includes(typeof value) || !String(value).trim() ||
+        !Number.isFinite(Number(value)) || Math.abs(Number(value)) > limit)
+    ) {
+      throw new Error('Enter a valid ' + field + ' between ' + -limit + ' and ' + limit + '.');
+    }
+  }
+  if (location?.timezone !== undefined) {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: String(location.timezone).trim() });
+    } catch {
+      throw new Error('Select a valid time zone.');
+    }
+  }
+  if (weather?.refreshMinutes !== undefined) {
+    const n = Number(weather.refreshMinutes);
+    if (!Number.isInteger(n) || n < 5 || n > 720) throw new Error('Refresh minutes must be between 5 and 720.');
+  }
+}
+
+async function boundedBody(response, limit) {
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel();
+    throw new Error('Response too large.');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body || []) {
+    size += chunk.length;
+    if (size > limit) throw new Error('Response too large.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }

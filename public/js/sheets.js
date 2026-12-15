@@ -2,7 +2,7 @@ import { $, $$ } from './dom.js';
 import { icon } from './icons.js';
 
 let currentBackHandler = null;
-let globalHandlersBound = false;
+let canDismiss = null;
 let returnFocus = null;
 
 export function sheetHeader(title, { back = false } = {}) {
@@ -18,18 +18,18 @@ export function sheetHeader(title, { back = false } = {}) {
   `;
 }
 
-export function openSheet(html, { onBack = null } = {}) {
-  bindGlobalSheetHandlers();
-  const trigger = document.activeElement;
+export function openSheet(html, { onBack = null, dismiss = null } = {}) {
+  const trigger = returnFocus?.isConnected ? returnFocus : document.activeElement;
   closeSheet(false);
   returnFocus = trigger instanceof HTMLElement ? trigger : null;
   currentBackHandler = onBack;
+  canDismiss = dismiss;
+  $('#app').inert = true;
   const node = document.createElement('div');
   node.className = 'psu-backdrop';
   node.innerHTML = `<section class="psu-sheet nestiku-sheet" role="dialog" aria-modal="true" aria-labelledby="nestiku-sheet-title">${html}</section>`;
   document.body.append(node);
   node.addEventListener('click', handleSheetClick);
-  node.addEventListener('pointerdown', handleSheetCommand, true);
   document.addEventListener('keydown', handleSheetKeydown);
   $('[data-close]', node)?.focus();
 }
@@ -37,53 +37,29 @@ export function openSheet(html, { onBack = null } = {}) {
 export function closeSheet(restoreFocus = true) {
   $$('.psu-backdrop').forEach((node) => {
     node.removeEventListener('click', handleSheetClick);
-    node.removeEventListener('pointerdown', handleSheetCommand, true);
+    node.dispatchEvent(new Event('sheetclose'));
     node.remove();
   });
   currentBackHandler = null;
+  canDismiss = null;
+  $('#app').inert = false;
   document.removeEventListener('keydown', handleSheetKeydown);
   if (restoreFocus && returnFocus?.isConnected) returnFocus.focus();
   returnFocus = null;
 }
 
 function handleSheetClick(event) {
-  if (event.target === event.currentTarget) {
-    closeSheet();
-  }
-}
-
-function handleSheetCommand(event) {
-  if (event.target.closest('[data-sheet-action="close"]')) {
-    event.preventDefault();
-    closeSheet();
-    return;
-  }
-  if (event.target.closest('[data-sheet-action="back"]')) {
-    event.preventDefault();
-    const back = currentBackHandler;
-    closeSheet();
-    if (back) back();
-  }
-}
-
-function bindGlobalSheetHandlers() {
-  if (globalHandlersBound) return;
-  globalHandlersBound = true;
-  document.addEventListener('click', (event) => {
-    if (event.target.closest('[data-sheet-action="close"]')) {
-      closeSheet();
-      return;
-    }
-    if (event.target.closest('[data-sheet-action="back"]')) {
-      const back = currentBackHandler;
-      closeSheet();
-      if (back) back();
-    }
-  }, true);
+  const action = event.target.closest('[data-sheet-action]')?.dataset.sheetAction;
+  if (!action && event.target !== event.currentTarget) return;
+  if (canDismiss && !canDismiss()) return;
+  const back = currentBackHandler;
+  if (action === 'back' && back) back();
+  else closeSheet();
 }
 
 function handleSheetKeydown(event) {
   if (event.key === 'Escape') {
+    if (canDismiss && !canDismiss()) return;
     closeSheet();
     return;
   }

@@ -21,14 +21,14 @@
     },
     {
       "path": "public/js/theme.js",
-      "sha256": "24bf6f902e7ef2dbcc43369d6c1a0356b6c316a7c2d061654459ae5e453e89cc",
+      "sha256": "b2d601a7949b92d939239509d0904328a82cbb40daadd15ca1a98d887caa6fdd",
       "roles": [
         "theme-controller"
       ]
     },
     {
       "path": "public/styles.css",
-      "sha256": "23cb71d0f1957a8875e5b3921ed78c5b312c48602eb1634d6862e1a9c0ca8b47",
+      "sha256": "8b3d439acb7f8fea5ab868ff11b1329099c24af7d1dfebb0e85f523d7bfb575c",
       "roles": [
         "components"
       ]

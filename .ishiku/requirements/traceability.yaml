@@ -6,37 +6,47 @@
       "id": "CORE-001",
       "implementation": [
         "src/",
-        "public/"
+        "public/",
+        "public/actions.js",
+        "public/app.js"
       ],
       "tests": {
         "unit": [
-          "tests/auth.test.js"
+          "tests/auth.test.js",
+          "tests/dashboard.test.js"
         ],
         "integration": [
           "tests/server-security.test.js",
-          ".ishiku/kit/scripts/compliance-test"
+          ".ishiku/kit/scripts/compliance-test",
+          "tests/flows.test.js"
         ],
-        "e2e": [],
+        "e2e": [
+          "tests/ui/design-accessibility.spec.js"
+        ],
         "security": [
           ".ishiku/kit/scripts/compliance-test"
         ]
       },
-      "status": "verified"
+      "status": "implemented"
     },
     {
       "id": "AUTH-001",
       "implementation": [
         "src/auth.js",
         "src/server.js",
-        "public/js/api.js"
+        "public/js/api.js",
+        "public/actions.js",
+        "public/app.js"
       ],
       "tests": {
         "unit": [
-          "tests/auth.test.js"
+          "tests/auth.test.js",
+          "tests/dashboard.test.js"
         ],
         "integration": [
           "tests/server-security.test.js",
-          ".ishiku/kit/scripts/compliance-test"
+          ".ishiku/kit/scripts/compliance-test",
+          "tests/flows.test.js"
         ],
         "e2e": [
           "tests/ui/design-accessibility.spec.js"
@@ -44,10 +54,11 @@
         "security": [
           "tests/auth.test.js",
           "tests/server-security.test.js",
-          ".ishiku/kit/scripts/compliance-test"
+          ".ishiku/kit/scripts/compliance-test",
+          "tests/flows.test.js"
         ]
       },
-      "status": "verified"
+      "status": "implemented"
     },
     {
       "id": "UI-001",
@@ -56,12 +67,25 @@
         "public/assets/icons/",
         "public/manifest.webmanifest",
         "public/index.html",
-        "public/app.js"
+        "public/app.js",
+        "public/actions.js",
+        "public/bookmarks.js",
+        "public/transfer.js",
+        "public/dashboard.js",
+        "public/preferences.js",
+        "public/conditions.js",
+        "public/styles.css",
+        "public/js/sheets.js",
+        "public/js/theme.js"
       ],
       "tests": {
-        "unit": [],
+        "unit": [
+          "tests/dashboard.test.js",
+          "tests/design-lock.test.js"
+        ],
         "integration": [
-          ".ishiku/kit/scripts/compliance-test"
+          ".ishiku/kit/scripts/compliance-test",
+          "tests/flows.test.js"
         ],
         "e2e": [
           "tests/ui/design-accessibility.spec.js"
@@ -70,7 +94,7 @@
           ".ishiku/kit/scripts/compliance-test"
         ]
       },
-      "status": "verified"
+      "status": "implemented"
     },
     {
       "id": "OPS-001",
@@ -78,20 +102,23 @@
         "Dockerfile",
         "docker-compose.yml",
         ".env.example",
-        "README.md"
+        "README.md",
+        "docker-compose.env.yml"
       ],
       "tests": {
         "unit": [],
         "integration": [
           ".ishiku/reports/ops-001-verification.json",
-          ".ishiku/kit/scripts/compliance-test"
+          ".ishiku/kit/scripts/compliance-test",
+          "tests/flows.test.js"
         ],
         "e2e": [],
         "security": [
-          ".ishiku/kit/scripts/compliance-test"
+          ".ishiku/kit/scripts/compliance-test",
+          "tests/flows.test.js"
         ]
       },
-      "status": "verified"
+      "status": "implemented"
     },
     {
       "id": "REL-001",

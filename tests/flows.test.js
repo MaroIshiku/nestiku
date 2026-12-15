@@ -1,0 +1,172 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { Duplex } = require('node:stream');
+
+// Drive the actual HTTP parser, middleware and JSON stores without binding a port.
+function request(server, url, { body, cookie, csrf, method = body ? 'POST' : 'GET' } = {}) {
+  const payload = body ? JSON.stringify(body) : '';
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    const socket = new Duplex({
+      read() {},
+      write(bytes, _, done) {
+        chunks.push(bytes);
+        done();
+      },
+    });
+    socket.remoteAddress = '127.0.0.1';
+    socket.on('error', reject);
+    socket.on('finish', () => {
+      try {
+        const [headers, text] = Buffer.concat(chunks).toString().split('\r\n\r\n');
+        const result = JSON.parse(text);
+        resolve({
+          status: Number(headers.split(' ')[1]),
+          data: result,
+          cookie: headers.match(/set-cookie: ([^;]+)/i)?.[1],
+          csrf: result.csrfToken,
+        });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    server.emit('connection', socket);
+    socket.push([
+      method + ' ' + url + ' HTTP/1.1',
+      'Host: localhost',
+      'Connection: close',
+      'Content-Type: application/json',
+      'Content-Length: ' + Buffer.byteLength(payload),
+      ...(cookie ? ['Cookie: ' + cookie] : []),
+      ...(csrf ? ['X-CSRF-Token: ' + csrf] : []),
+      '',
+      payload,
+    ].join('\r\n'));
+  });
+}
+
+test('existing Compose environment, account updates, devices and bookmark conflicts', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nestiku-flow-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  process.env.NESTIKU_DATA_DIR = dir;
+  process.env.SESSION_SECRET = 'synthetic-only-runtime-session-secret';
+  process.env.ISHIKU_SETUP_SECRET = 'replace-with-a-long-random-setup-secret';
+  const previousFile = JSON.stringify({
+    links: [{ title: 'Existing', url: 'http://nas:8080/', icon: 'EX', color: 1 }],
+  });
+  const linksPath = path.join(dir, 'links.json');
+  await fs.writeFile(linksPath, previousFile);
+  const { initialize, app } = require('../src/server');
+  await initialize();
+  const server = http.createServer(app);
+  const call = (url, opts) => request(server, '/api/' + url, opts);
+  assert.equal((await call('bootstrap')).data.setup.configured, false);
+  process.env.ISHIKU_SETUP_SECRET = 'synthetic-only-installation-secret';
+  const login = { username: 'demo', password: 'synthetic-old-password' };
+  const registration = {
+    ...login,
+    passwordConfirm: login.password,
+    displayName: 'Example',
+    setupSecret: process.env.ISHIKU_SETUP_SECRET,
+  };
+  const [a, duplicate] = await Promise.all([
+    call('setup/register', { body: registration }),
+    call('setup/register', { body: registration }),
+  ]);
+  assert.deepEqual([a.status, duplicate.status].sort(), [200, 409]);
+  const first = a.status === 200 ? a : duplicate;
+  const second = await call('login', { body: login });
+  const get = (url, client = first) => call(url, { cookie: client.cookie });
+  const put = (url, body, client = first) =>
+    call('admin/' + url, { method: 'PUT', body, cookie: client.cookie, csrf: client.csrf });
+  const devices = (await get('admin/sessions')).data.sessions;
+  assert.equal(devices.length, 2);
+  assert.equal(devices.filter((d) => d.current).length, 1);
+  assert.ok(devices.every((d) => !d.csrf && !d.id));
+  const other = devices.find((d) => !d.current);
+  assert.equal((await call('admin/sessions/' + other.key, { method: 'DELETE', cookie: first.cookie })).status, 403);
+  assert.equal(
+    (await call('admin/sessions/' + other.key, { method: 'DELETE', cookie: first.cookie, csrf: first.csrf })).status,
+    200,
+  );
+  assert.equal((await get('data', second)).status, 401);
+  const before = (await get('data')).data;
+  assert.equal(await fs.readFile(linksPath, 'utf8'), previousFile);
+  assert.equal((await request(server, '/readyz')).status, 200);
+  assert.equal((await put('links', { links: Array(201).fill(before.links[0]) })).status, 400);
+  assert.equal(
+    (await put('links', { links: [{ ...before.links[0], shortcut: 'ha' }, { ...before.links[0], shortcut: 'HA' }] }))
+      .status,
+    400,
+  );
+  assert.equal(await fs.readFile(linksPath, 'utf8'), previousFile);
+  const legacy = { title: 'Older', url: 'http://nas:8080/', color: 1, icon: 'OL' };
+  const custom = { ...legacy, title: 'Example', pinned: true, group: 'Lab', shortcut: 'lab' };
+  const doc = { links: [legacy, custom], revision: before.linksRevision };
+  const writes = await Promise.all([put('links', doc), put('links', doc)]);
+  assert.deepEqual(writes.map((r) => r.status).sort(), [200, 409]);
+  assert.deepEqual((await get('data')).data.links, doc.links);
+  assert.equal((await put('settings', { ...before.settings, location: { latitude: 100 } })).status, 400);
+  assert.equal((await put('settings', { ...before.settings, location: { timezone: 'Invalid/Zone' } })).status, 400);
+  assert.equal(
+    (await put('settings', { ...before.settings, revision: before.settingsRevision, name: 'Custom' })).status,
+    200,
+  );
+  assert.equal((await put('settings', { ...before.settings, revision: before.settingsRevision })).status, 409);
+  const update = {
+    currentPassword: login.password,
+    displayName: 'Changed',
+    changePassword: true,
+    password: 'synthetic-new-password',
+  };
+  assert.equal((await put('credentials', update)).status, 400);
+  assert.equal((await get('data')).data.settings.name, 'Custom');
+  const third = await call('login', { body: login });
+  const changed = await put('credentials', { ...update, passwordConfirm: update.password });
+  assert.equal(changed.status, 200);
+  assert.equal((await get('data', third)).status, 401);
+  assert.equal((await get('data', first)).status, 401);
+  assert.equal((await call('login', { body: login })).status, 401);
+  const newLogin = await call('login', { body: { ...login, password: update.password } });
+  assert.equal(newLogin.status, 200);
+  assert.equal((await get('data', newLogin)).data.user.displayName, 'Changed');
+  assert.equal((await get('data', newLogin)).data.settings.name, 'Custom');
+  assert.equal((await get('bootstrap', newLogin)).data.setup.required, false);
+  const restored = await fs.readFile(linksPath);
+  const snapshot = await fs.mkdtemp(path.join(os.tmpdir(), 'nestiku-restore-'));
+  t.after(() => fs.rm(snapshot, { recursive: true, force: true }));
+  await fs.cp(dir, snapshot, { recursive: true });
+  assert.equal((await put('links', { links: [] }, newLogin)).status, 200);
+  await fs.cp(snapshot, dir, { recursive: true });
+  await initialize();
+  assert.deepEqual(await fs.readFile(linksPath), restored);
+  assert.deepEqual((await get('data', newLogin)).data.links, doc.links);
+  const passwordOnly = {
+    currentPassword: update.password,
+    changePassword: true,
+    password: 'synthetic-next-password',
+    passwordConfirm: 'synthetic-next-password',
+  };
+  assert.equal((await put('credentials', passwordOnly, newLogin)).status, 200);
+  const verified = await call('login', { body: { ...login, password: passwordOnly.password } });
+  assert.equal(verified.status, 200);
+  assert.equal((await get('data', newLogin)).status, 401);
+  const renamed = await put('credentials', { currentPassword: passwordOnly.password, username: 'renamed' }, verified);
+  assert.equal(renamed.status, 200);
+  assert.equal((await get('data', verified)).status, 401);
+  assert.equal((await get('data', renamed)).data.user.username, 'renamed');
+  const current = (await get('admin/sessions', renamed)).data.sessions;
+  assert.equal(current.length, 1);
+  assert.equal(current[0].current, true);
+  const sessionsPath = path.join(dir, 'sessions.json');
+  const sessionsDoc = JSON.parse(await fs.readFile(sessionsPath, 'utf8'));
+  sessionsDoc.sessions[0].idleExpiresAt = Date.now() - 1;
+  await fs.writeFile(sessionsPath, JSON.stringify(sessionsDoc));
+  assert.equal((await get('data', renamed)).status, 401);
+  await assert.rejects(fs.access(path.join(dir, 'session_secret')), { code: 'ENOENT' });
+});

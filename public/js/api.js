@@ -1,16 +1,27 @@
 let csrfToken = '';
 
+let generation = 0;
+export function resetApi() {
+  generation++;
+  csrfToken = '';
+}
+
 export async function api(url, options = {}) {
+  const started = generation;
   const method = options.method || 'GET';
   const headers = options.body ? { 'Content-Type': 'application/json' } : {};
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && csrfToken) headers['X-CSRF-Token'] = csrfToken;
   const response = await fetch(url, {
     method,
+    signal: AbortSignal.timeout(20000),
     credentials: 'same-origin',
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined
   });
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch(() => null);
+  if (generation !== started) throw new Error('Session changed.');
+  if (!data) throw new Error('Unexpected response. Try again.');
+  if (data.code === 'AUTH_REQUIRED') window.dispatchEvent(new Event('sessionexpired'));
   if (!response.ok) {
     const error = new Error(data.message || data.error || `HTTP ${response.status}`);
     error.code = data.code || 'HTTP_ERROR';
