@@ -27,7 +27,7 @@
           ".ishiku/kit/scripts/compliance-test"
         ]
       },
-      "status": "implemented"
+      "status": "verified"
     },
     {
       "id": "AUTH-001",
@@ -58,7 +58,7 @@
           "tests/flows.test.js"
         ]
       },
-      "status": "implemented"
+      "status": "verified"
     },
     {
       "id": "UI-001",
@@ -94,7 +94,7 @@
           ".ishiku/kit/scripts/compliance-test"
         ]
       },
-      "status": "implemented"
+      "status": "verified"
     },
     {
       "id": "OPS-001",
@@ -118,7 +118,7 @@
           "tests/flows.test.js"
         ]
       },
-      "status": "implemented"
+      "status": "verified"
     },
     {
       "id": "REL-001",
