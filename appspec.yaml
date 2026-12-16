@@ -42,6 +42,7 @@
         "All user-facing interface text is English.",
         "The app uses ishiku semantic tokens, shared layout contracts, responsive behavior, and WCAG 2.2 AA interaction.",
         "Device-specific layout, adaptive columns, clock, greeting and new-tab choices persist across reloads without changing another device.",
+        "On phones from 320 CSS pixels wide, support single-row search, touch paging outside edit mode, accessible paging buttons and visible Save and Cancel actions in a shortened editor viewport.",
         "Both keyboard and pointer users can edit bookmarks, select local suggestions and restore focus after a dialog. Preserve the active theme when saving unrelated settings."
       ],
       "security_critical": false

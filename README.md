@@ -98,6 +98,13 @@ The admin password must be at least 12 characters long and must not match the se
 - security-relevant sign-in, credential and session events are retained in `/data/audit.json` with request IDs and without secrets
 - API errors include a stable code, message and request ID while retaining the legacy `error` field for compatibility
 
+## On a phone
+
+- Swipe across the bookmarks to change pages, or use the page buttons. In Edit, tap a bookmark and change Position to move it.
+- Tap the engine abbreviation next to the search field to change the search provider for this tab.
+- Tap the plus button to add a bookmark. The URL keyboard's Next action selects the suggested title. Save and Cancel stay at the bottom of the editor.
+- In Profile → Appearance, enable Compact layout for smaller tiles. With adaptive columns enabled, phones from 380 to 560 CSS pixels wide show three columns in compact mode and two by default.
+
 ## Everyday use
 
 - Use / to focus search. Typing filters the local list. Select a match with the arrow keys and press Enter to open it. Type an exact shortcut and press Enter to open its bookmark. Otherwise, with no selection, Enter opens an address or searches the web. Include the http:// prefix for unencrypted local services. The engine picker applies to the current page. Settings controls the saved default.

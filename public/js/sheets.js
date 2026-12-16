@@ -18,6 +18,47 @@ export function sheetHeader(title, { back = false } = {}) {
   `;
 }
 
+// Some mobile browsers pan the visual viewport while the keyboard covers part of the layout.
+function fitViewport(node) {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const sheet = $('.nestiku-sheet', node);
+  let frame;
+  function fit() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (viewport.scale !== 1 || viewport.height >= window.innerHeight) {
+        node.style.removeProperty('height');
+        node.style.removeProperty('top');
+        return;
+      }
+      node.style.height = viewport.height + 'px';
+      node.style.top = viewport.offsetTop + 'px';
+      const field = document.activeElement;
+      if (sheet.contains(field) && field.matches('input, select, textarea')) {
+        const rect = field.getBoundingClientRect();
+        const head = $('.sheet-head', sheet);
+        const footer = $('.actions', sheet);
+        const top = head && getComputedStyle(head).position === 'sticky'
+          ? head.getBoundingClientRect().bottom : sheet.getBoundingClientRect().top;
+        const bottom = footer && getComputedStyle(footer).position === 'sticky'
+          ? footer.getBoundingClientRect().top : sheet.getBoundingClientRect().bottom;
+        if (rect.top < top || rect.bottom > bottom) sheet.scrollTop += (rect.top + rect.bottom - top - bottom) / 2;
+      }
+    });
+  }
+  fit();
+  viewport.addEventListener('resize', fit);
+  viewport.addEventListener('scroll', fit);
+  node.addEventListener('focusin', fit);
+  node.addEventListener('sheetclose', () => {
+    cancelAnimationFrame(frame);
+    viewport.removeEventListener('resize', fit);
+    viewport.removeEventListener('scroll', fit);
+    node.removeEventListener('focusin', fit);
+  }, { once: true });
+}
+
 export function openSheet(html, { onBack = null, dismiss = null } = {}) {
   const trigger = returnFocus?.isConnected ? returnFocus : document.activeElement;
   closeSheet(false);
@@ -29,6 +70,7 @@ export function openSheet(html, { onBack = null, dismiss = null } = {}) {
   node.className = 'psu-backdrop';
   node.innerHTML = `<section class="psu-sheet nestiku-sheet" role="dialog" aria-modal="true" aria-labelledby="nestiku-sheet-title">${html}</section>`;
   document.body.append(node);
+  fitViewport(node);
   node.addEventListener('click', handleSheetClick);
   document.addEventListener('keydown', handleSheetKeydown);
   $('[data-close]', node)?.focus();
@@ -66,7 +108,7 @@ function handleSheetKeydown(event) {
   if (event.key !== 'Tab') return;
   const sheet = $('.psu-sheet');
   if (!sheet) return;
-  const focusable = $$('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])', sheet)
+  const focusable = $$('summary, button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])', sheet)
     .filter((item) => !item.hidden && item.getClientRects().length > 0);
   if (!focusable.length) return;
   const first = focusable[0];

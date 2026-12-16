@@ -76,7 +76,8 @@
         "public/conditions.js",
         "public/styles.css",
         "public/js/sheets.js",
-        "public/js/theme.js"
+        "public/js/theme.js",
+        "public/js/icons.js"
       ],
       "tests": {
         "unit": [
@@ -88,13 +89,14 @@
           "tests/flows.test.js"
         ],
         "e2e": [
-          "tests/ui/design-accessibility.spec.js"
+          "tests/ui/design-accessibility.spec.js",
+          "tests/ui/mobile.spec.js"
         ],
         "security": [
           ".ishiku/kit/scripts/compliance-test"
         ]
       },
-      "status": "verified"
+      "status": "implemented"
     },
     {
       "id": "OPS-001",
