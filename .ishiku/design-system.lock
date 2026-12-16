@@ -28,7 +28,7 @@
     },
     {
       "path": "public/styles.css",
-      "sha256": "c226d39ff7f23c2db888b2f6b10a59ed2afd979533b4ba1540dfc71490909913",
+      "sha256": "bfbd9094abbef598859ae8a57ead6d9829713a36135ec77d76a09d65ffac1a07",
       "roles": [
         "components"
       ]

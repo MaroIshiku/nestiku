@@ -27,26 +27,25 @@ function fitViewport(node) {
   function fit() {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      if (viewport.scale !== 1 || viewport.height >= window.innerHeight) {
-        node.style.removeProperty('height');
-        node.style.removeProperty('top');
-        return;
-      }
-      node.style.height = viewport.height + 'px';
-      node.style.top = viewport.offsetTop + 'px';
+      const panned = viewport.scale === 1 && viewport.height < window.innerHeight;
+      node.style.height = panned ? viewport.height + 'px' : '';
+      node.style.top = panned ? viewport.offsetTop + 'px' : '';
+      if (viewport.scale !== 1) return;
       const field = document.activeElement;
-      if (sheet.contains(field) && field.matches('input, select, textarea')) {
-        const rect = field.getBoundingClientRect();
+      if (!sheet.contains(field) || !field.matches('input, select, textarea')) return;
+
+      // A resized keyboard viewport can obscure the focused field even without panning.
+      const scroller = field.closest('.editor-fields') || sheet;
+      const rect = field.getBoundingClientRect();
+      let { top, bottom } = scroller.getBoundingClientRect();
+      if (scroller === sheet) {
         const head = $('.sheet-head', sheet);
         const footer = $('.actions', sheet);
-        const top = head && getComputedStyle(head).position === 'sticky'
-          ? head.getBoundingClientRect().bottom : sheet.getBoundingClientRect().top;
-        const bottom = footer && getComputedStyle(footer).position === 'sticky'
-          ? footer.getBoundingClientRect().top : sheet.getBoundingClientRect().bottom;
-        if (rect.top < top || rect.bottom > bottom) {
-          const scroller = field.closest('.editor-fields') || sheet;
-          scroller.scrollTop += (rect.top + rect.bottom - top - bottom) / 2;
-        }
+        if (head && getComputedStyle(head).position === 'sticky') top = head.getBoundingClientRect().bottom;
+        if (footer && getComputedStyle(footer).position === 'sticky') bottom = footer.getBoundingClientRect().top;
+      }
+      if (rect.top < top || rect.bottom > bottom) {
+        scroller.scrollTop += (rect.top + rect.bottom - top - bottom) / 2;
       }
     });
   }

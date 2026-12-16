@@ -288,6 +288,7 @@ function renderAdmin() {
   );
   bindGlobalActions();
   bindAdmin();
+  window.scrollTo?.(0, 0);
 }
 
 function tabButton(id, label, support = '') {

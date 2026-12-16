@@ -96,7 +96,7 @@
           ".ishiku/kit/scripts/compliance-test"
         ]
       },
-      "status": "implemented"
+      "status": "verified"
     },
     {
       "id": "OPS-001",

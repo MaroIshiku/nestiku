@@ -63,10 +63,6 @@ test('phone dashboard keeps primary actions visible and touch targets usable', a
     await fits(page);
     await shot(page, 'dashboard');
     if (width <= 560) {
-      const layout = await page.evaluate(() => Array.from(document.querySelectorAll(
-        '.topbar,.today,#outlook,#search-form,.bookmarks-head,.bookmark-tools,.links-grid'
-      ), el => [el.id || el.className, el.offsetHeight]));
-      console.log(width, JSON.stringify(layout));
       const small = await page.locator('button, select, input, summary, a[data-index]').evaluateAll(nodes =>
         nodes.filter(n => n.getClientRects().length && (n.offsetWidth < 44 || n.offsetHeight < 44))
           .map(n => [n.outerHTML.slice(0, 100), n.offsetWidth, n.offsetHeight]));
@@ -91,6 +87,7 @@ test('phone dashboard keeps primary actions visible and touch targets usable', a
   await page.locator('[data-action=profile]').tap();
   await page.locator('[data-compact]').check();
   await page.locator('[data-close]').tap();
+  await shot(page, 'compact');
   await expect(page.locator('.links-grid')).toHaveCSS('grid-template-columns', /^\S+ \S+ \S+$/);
 });
 
@@ -131,8 +128,8 @@ test('sheet actions remain reachable in a short viewport and settings reflow', a
   for (const [width, height] of [[412, 915], [390, 380], [320, 320], [844, 390]]) {
     await page.setViewportSize({ width, height });
     await fits(page);
+    await expect(page.locator('[name=title]')).toBeInViewport({ ratio: 1 });
     await shot(page, 'editor');
-    console.log(width, height, 'Save', await page.locator('#bookmark-form [type=submit]').boundingBox());
     await expect(page.locator('#bookmark-form [type=submit]')).toBeInViewport({ ratio: 1 });
     await expect(page.locator('[data-cancel]')).toBeInViewport({ ratio: 1 });
   }
@@ -147,6 +144,7 @@ test('sheet actions remain reachable in a short viewport and settings reflow', a
   await page.locator('[data-sheet-admin]').tap();
   await expect(page.locator('#settings-form')).toBeVisible();
   await fits(page);
+  await expect(page.locator('[data-action=start]')).toBeInViewport({ ratio: 1 });
   await shot(page, 'settings');
   await page.locator('[data-tab=account]').tap();
   await fits(page);
@@ -157,6 +155,11 @@ test('sheet actions remain reachable in a short viewport and settings reflow', a
 test('capture deterministic theme, empty and error states', async ({ page }) => {
   test.setTimeout(120000);
   await start(page, 0);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const add = page.locator('.empty [data-add]');
+  await expect(add).toBeVisible();
+  expect((await add.boundingBox()).height).toBeLessThanOrEqual(48);
+  await shot(page, 'empty');
   for (const [width, height] of sizes.filter(([w]) => [390, 412, 768, 1440, 1920].includes(w))) {
     await page.setViewportSize({ width, height });
     for (const theme of themes) {

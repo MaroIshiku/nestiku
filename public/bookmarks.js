@@ -120,7 +120,7 @@ export function renderBookmarks(focus) {
   const { list, preset, count } = layout(state.settings.display);
   const links = state.links;
   const groups = [...new Set(links.map((l) => l.group).filter(Boolean))].sort();
-  const filters = [['', 'All bookmarks'], ['pinned', 'Pinned'], ...groups.map((g) => ['g:' + g, g])];
+  const filters = [['', 'All'], ['pinned', 'Pinned'], ...groups.map((g) => ['g:' + g, g])];
   if (!filters.some(([k]) => k === filter)) filter = '';
   const entries = visible();
   const pages = Math.ceil(entries.length / count);
