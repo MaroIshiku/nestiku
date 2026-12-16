@@ -1,3 +1,6 @@
+import { favorite, personal, sorted } from './personal.js';
+import { bindQuick, bulk, localIcon, localPicker } from './organize.js';
+import { displayStatus } from './recovery.js';
 import { transfer } from './transfer.js';
 import {
   $,
@@ -19,11 +22,13 @@ import { closeSheet, openSheet, sheetHeader } from './js/sheets.js';
 import { feedback, savePreferences, submission } from './actions.js';
 
 const sizes = { '2x2': 4, '3x2': 6, '4x2': 8, '3x3': 9, '3x4': 12 };
+const collapsed = new Set();
 let filter = '';
 let undo = null;
 let pending = false;
 
 export function resetBookmarks() {
+  collapsed.clear();
   filter = '';
   undo = null;
   pending = false;
@@ -50,23 +55,26 @@ export function move(links, from, to) {
 }
 
 function visible() {
-  return state.links.map((link, index) => ({ link, index })).filter(({ link }) =>
-    !filter || (filter === 'pinned' ? link.pinned : link.group === filter.slice(2))
+  const entries = state.links.map((link, index) => ({ link, index })).filter(({ link }) =>
+    !filter || (filter === 'pinned' ? favorite(link) : link.group === filter.slice(2))
   );
+  return state.editingLinks ? entries : sorted(entries);
 }
 
 function tile({ link, index }) {
   const label = attr(link.title);
   const title = html(link.title);
-  const content = `<span class="link-icon c${Number(link.color) || 0}">${iconOrText(link.icon, link.title)}</span>
+  const content = `<span class="link-icon c${Number(link.color) || 0}">${
+    localIcon(link.icon) || iconOrText(link.icon, link.title)
+  }</span>
     <span class="link-text"><span class="link-title">${
-    link.pinned ? '<span aria-label="Pinned" role="img">★ </span>' : ''
+    (state.editingLinks ? link.pinned : favorite(link)) ? '<span aria-label="Pinned" role="img">★ </span>' : ''
   }${title}</span>
     <span class="link-domain">${html(domain(link.url))}</span>${
     link.group ? `<span class="link-group">${html(link.group)}</span>` : ''
-  }</span>`;
+  }<span class="monitor" data-monitor="${index}" hidden></span></span>`;
   if (!state.editingLinks) {
-    return `<a class="link-card card" data-index="${index}" target="${
+    return `<a class="link-card card" aria-keyshortcuts="Shift+F10" data-index="${index}" target="${
       document.documentElement.dataset.newTab === 'true' ? '_blank' : '_self'
     }" href="${attr(link.url)}" title="${label} · ${attr(domain(link.url))}" rel="noopener noreferrer">${content}</a>`;
   }
@@ -80,11 +88,11 @@ function bindPaging(grid, page, pages, go) {
   let start;
   grid.addEventListener('touchstart', (event) => {
     const touch = event.touches[0];
-    start = event.touches.length === 1 && touch.clientX > 24 && touch.clientX < window.innerWidth - 24
-      ? touch
-      : null;
+    start = event.touches.length === 1 && touch.clientX > 24 && touch.clientX < window.innerWidth - 24 ? touch : null;
   }, { passive: true });
-  grid.addEventListener('touchcancel', () => { start = null; });
+  grid.addEventListener('touchcancel', () => {
+    start = null;
+  });
   grid.addEventListener('touchend', (event) => {
     const origin = start;
     start = null;
@@ -114,6 +122,33 @@ function pager(page, pages) {
   </form>`;
 }
 
+function grouped(entries, classes) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const key = entry.link.group || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(entry);
+  }
+  return [...groups].map(([key, items]) =>
+    `<details class="bookmark-group" data-group="${attr(key)}" ${collapsed.has(key) ? '' : 'open'}>
+    <summary>${html(key || 'Ungrouped')} <span>${items.length}</span></summary>
+    <div class="${classes}">${items.map(tile).join('')}</div>
+    </details>`
+  ).join('');
+}
+function shelf(links) {
+  if (!personal.shelf || state.editingLinks || filter === 'pinned') return '';
+  const pinned = sorted(links.map((link, index) => ({ link, index })).filter(({ link }) => favorite(link)));
+  if (!pinned.length) return '';
+  return `<nav class="favorites" aria-label="Favorites">${
+    pinned.map(({ link, index }) =>
+      `<a class="button tonal" data-favorite="${index}" href="${attr(link.url)}" rel="noopener noreferrer" target="${
+        document.documentElement.dataset.newTab === 'true' ? '_blank' : '_self'
+      }"><span aria-hidden="true">★</span>${html(link.title)}</a>`
+    ).join('')
+  }</nav>`;
+}
+
 export function renderBookmarks(focus) {
   const host = $('#bookmarks');
   if (!host) return;
@@ -123,15 +158,17 @@ export function renderBookmarks(focus) {
   const filters = [['', 'All'], ['pinned', 'Pinned'], ...groups.map((g) => ['g:' + g, g])];
   if (!filters.some(([k]) => k === filter)) filter = '';
   const entries = visible();
-  const pages = Math.ceil(entries.length / count);
+  const sections = personal.sections && !state.editingLinks && !filter && groups.length > 0;
+  const classes = `links-grid grid-preset-${preset} ${list ? 'list-view' : ''}`;
+  const pages = sections ? 1 : Math.ceil(entries.length / count);
   const page = state.linkPage = Math.max(0, Math.min(state.linkPage, pages - 1));
   const editing = state.editingLinks;
-  const hasFilters = groups.length || links.some((l) => l.pinned) || filter;
+  const hasFilters = groups.length || links.some(favorite) || filter;
   const limit = links.length >= 200;
-  const add = `<button type="button" class="button filled" aria-label="Add bookmark" data-add ${limit ? 'disabled' : ''}>${
-    icon('plus')
-  }<span>Add bookmark</span></button>`;
-  host.innerHTML = `<div class="section-head bookmarks-head"><div><h2 tabindex="-1">Bookmarks</h2>
+  const add = `<button type="button" class="button filled" aria-label="Add bookmark" data-add ${
+    limit ? 'disabled' : ''
+  }>${icon('plus')}<span>Add bookmark</span></button>`;
+  host.innerHTML = `${shelf(links)}<div class="section-head bookmarks-head"><div><h2 tabindex="-1">Bookmarks</h2>
       <p role="status">${
     limit
       ? '200 bookmark limit reached'
@@ -139,9 +176,13 @@ export function renderBookmarks(focus) {
       ? entries.length + ' of ' + links.length
       : links.length + (links.length === 1 ? ' bookmark' : ' bookmarks')
   }</p></div>
-      ${links.length ? `<button class="button text" type="button" data-manage aria-pressed="${editing}">${
+      ${
+    links.length
+      ? `<button class="button text" type="button" data-manage aria-pressed="${editing}">${
         editing ? 'Done' : 'Edit'
-      }</button>${add}` : ''}</div>
+      }</button>${add}`
+      : ''
+  }</div>
     ${
     undo
       ? `<div class="undo"><span role="status">${
@@ -153,11 +194,15 @@ export function renderBookmarks(focus) {
     links.length
       ? `<div class="bookmark-tools">
       <div role="group" aria-label="Bookmark view" class="segmented">
-        <button type="button" data-view="grid" aria-label="Icons" title="Icons" aria-pressed="${!list}">${icon('grid')}<span>Icons</span></button>
-        <button type="button" data-view="list" aria-label="List" title="List" aria-pressed="${list}">${icon('list')}<span>List</span></button>
+        <button type="button" data-view="grid" aria-label="Icons" title="Icons" aria-pressed="${!list}">${
+        icon('grid')
+      }<span>Icons</span></button>
+        <button type="button" data-view="list" aria-label="List" title="List" aria-pressed="${list}">${
+        icon('list')
+      }<span>List</span></button>
       </div>
       ${
-        links.some((l) => l.pinned)
+        links.some(favorite)
           ? `<button type="button" class="button tonal pin-toggle" aria-label="Pinned" title="Pinned" data-pins aria-pressed="${
             filter === 'pinned'
           }"><span aria-hidden="true">★</span><span>Pinned</span></button>`
@@ -170,7 +215,10 @@ export function renderBookmarks(focus) {
     ${
     editing && links.length
       ? `<div class="edit-options">
-      <span class="support">Select a bookmark to edit or move it.${filter ? '' : ' Drag to reorder.'}</span>
+      <button type="button" class="button tonal" data-bulk>Select multiple</button>
+      <span class="support">Editing shared order. Select a bookmark to edit or move it.${
+        filter ? '' : ' Drag to reorder.'
+      }</span>
       ${
         list
           ? `<label class="field"><span class="label">Items per page</span><input type="number" class="input" min="1" max="15" value="${count}" name="count" required></label>`
@@ -184,9 +232,9 @@ export function renderBookmarks(focus) {
       ? `<div class="empty tonal-card"><h3 class="card-title">Keep your favorite sites here</h3>${add}</div>`
       : !entries.length
       ? '<p>Pin a bookmark in its editor to show it here.</p>'
-      : `<div class="links-grid grid-preset-${preset} ${list ? 'list-view' : ''}">${
-        entries.slice(page * count, (page + 1) * count).map(tile).join('')
-      }
+      : sections
+      ? grouped(entries, classes)
+      : `<div class="${classes}">${entries.slice(page * count, (page + 1) * count).map(tile).join('')}
       ${
         editing && !limit && entries.length % count && page === pages - 1
           ? `<button type="button" class="card link-card add-link-card" data-add>${icon('plus')}Add bookmark</button>`
@@ -198,6 +246,21 @@ export function renderBookmarks(focus) {
     editing || !links.length ? '<button type="button" data-transfer class="button text">Import and export</button>' : ''
   }`;
   $$('[data-add]', host).forEach((b) => b.onclick = () => editor());
+  for (const group of $$('[data-group]', host)) {
+    group.ontoggle = () => {
+      if (!group.isConnected) return;
+      if (group.open) collapsed.delete(group.dataset.group);
+      else collapsed.add(group.dataset.group);
+    };
+  }
+  if (!editing) {
+    for (const card of $$('a[data-index],a[data-favorite]', host)) {
+      bindQuick(card, Number(card.dataset.index ?? card.dataset.favorite), editor, commit, () => renderBookmarks('h2'));
+    }
+  }
+  displayStatus();
+  const select = $('[data-bulk]', host);
+  if (select) select.onclick = () => bulk(links, commit);
   const transferButton = $('[data-transfer]', host);
   if (transferButton) transferButton.onclick = () => transfer(commit);
   const manage = $('[data-manage]', host);
@@ -288,7 +351,12 @@ export function renderBookmarks(focus) {
       }
     };
   });
-  if (focus) ($(focus, host) || $('h2', host)).focus();
+  if (focus) {
+    const target = $(focus, host) || $('h2', host);
+    const group = target.closest('details');
+    if (group) group.open = true;
+    target.focus();
+  }
 }
 
 async function changeLayout(patch, focus) {
@@ -313,7 +381,7 @@ async function changeLayout(patch, focus) {
 async function commit(links, index, message, restoring = false, original = index) {
   if (pending) return;
   const host = $('#bookmarks');
-  const form = $('#bookmark-form, #bookmark-transfer');
+  const form = $('#bookmark-form, #bookmark-transfer, #bulk, #quick');
   pending = host.inert = true;
   if (form) form.inert = true;
   try {
@@ -385,6 +453,7 @@ function editor(index = -1) {
       ).join('')
     }
       </div>
+      ${localPicker()}
       <span class="support">Leave blank for initials. Find icon contacts the site and may use DuckDuckGo.</span>
       <div class="color-grid" role="group" aria-label="Accent color">${
       Array.from({ length: 10 }, (_, i) =>

@@ -18,7 +18,9 @@
         "Create and save a bookmark once, cancel safely, restore the previous list and navigate up to 200 bookmarks with bounded paging.",
         "Search local titles, groups, hosts and shortcuts without sending keystrokes to a search provider. Recognize local HTTP and HTTPS addresses.",
         "Support optional pins, groups and unique shortcuts without rewriting existing links on startup. Preview additive imports before confirmation and export only bookmark data.",
-        "Weather updates are independent of bookmark navigation. Disabled weather makes no forecast requests."
+        "Weather updates are independent of bookmark navigation. Disabled weather makes no forecast requests.",
+        "Preview individual import rows, resolve shortcut conflicts by explicitly omitting the shortcut, and apply bulk bookmark changes with undo.",
+        "Submit built-in and device-specific search shortcuts only on request. Include dashboard data in the initial response only for an authenticated request that asks for it."
       ],
       "security_critical": false
     },
@@ -43,7 +45,9 @@
         "The app uses ishiku semantic tokens, shared layout contracts, responsive behavior, and WCAG 2.2 AA interaction.",
         "Device-specific layout, adaptive columns, clock, greeting and new-tab choices persist across reloads without changing another device.",
         "On phones from 320 CSS pixels wide, support single-row search, touch paging outside edit mode, accessible paging buttons and visible Save and Cancel actions in a shortened editor viewport.",
-        "Both keyboard and pointer users can edit bookmarks, select local suggestions and restore focus after a dialog. Preserve the active theme when saving unrelated settings."
+        "Both keyboard and pointer users can edit bookmarks, select local suggestions and restore focus after a dialog. Preserve the active theme when saving unrelated settings.",
+        "Allow device-specific favorites, sort order, tile size, section order, collapsible groups and a local-only photo. Provide quick actions on long press and by keyboard.",
+        "Retain the bookmark editor draft after a failed save and offer local service icons and reuse of cached bookmark icons."
       ],
       "security_critical": false
     },
@@ -55,7 +59,9 @@
         "A fresh clone can build, test, and run without the outer workspace.",
         "Health checks, persistent data, runtime secrets, backup, restore, and upgrade procedures are verifiable.",
         "Accept directly configured runtime secrets from existing appliance installations, retain the mounted data path, and provide a separate optional environment overlay for CLI deployments.",
-        "Detect stale writes from clients supplying revisions and preserve existing JSON data across restart."
+        "Detect stale writes from clients supplying revisions and preserve existing JSON data across restart.",
+        "Retain up to ten prior versions each for bookmark and dashboard settings writes and require a current revision and authenticated, CSRF-protected requests for restore.",
+        "Keep service status off by default. Support a fixed deployment-configured status page with cached readings and a separate display preference."
       ],
       "security_critical": true
     },

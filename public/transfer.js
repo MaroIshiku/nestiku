@@ -1,4 +1,4 @@
-import { $, directUrl, domain, escapeHTML, initials, isImage, safeColor } from './js/dom.js';
+import { $, $$, directUrl, domain, escapeHTML, initials, isImage, safeColor } from './js/dom.js';
 import { state } from './js/state.js';
 import { openSheet, sheetHeader } from './js/sheets.js';
 import { feedback } from './actions.js';
@@ -9,6 +9,7 @@ export function preview(existing, records) {
   const shortcuts = new Set(existing.map((item) => item.shortcut).filter(Boolean));
   const additions = [];
   let invalid = 0, duplicates = 0;
+  const conflicts = [];
   for (const record of records) {
     const raw = typeof record?.url === 'string' ? record.url.trim() : '';
     const url = /^https?:\/\//i.test(raw) && directUrl(raw);
@@ -21,25 +22,28 @@ export function preview(existing, records) {
       continue;
     }
     const shortcut = typeof record.shortcut === 'string' ? record.shortcut.toLowerCase() : '';
-    if (shortcut && (!/^[a-z0-9_-]{1,20}$/.test(shortcut) || shortcuts.has(shortcut))) {
+    if (shortcut && !/^[a-z0-9_-]{1,20}$/.test(shortcut)) {
       invalid++;
       continue;
     }
+    const clash = shortcut && shortcuts.has(shortcut);
     if (shortcut) shortcuts.add(shortcut);
     const title = (typeof record.title === 'string' && record.title.trim() || domain(url)).slice(0, 100);
     const icon = typeof record.icon === 'string' && !isImage(record.icon) ? record.icon.slice(0, 12) : '';
-    additions.push({
+    const link = {
       title,
       url,
       icon: icon || initials(title),
       color: safeColor(record.color),
       ...(record.pinned === true ? { pinned: true } : {}),
       ...(typeof record.group === 'string' && record.group ? { group: record.group.slice(0, 48) } : {}),
-      ...(shortcut ? { shortcut } : {}),
-    });
+      ...(shortcut && !clash ? { shortcut } : {}),
+    };
+    if (clash) conflicts.push({ link, shortcut });
+    else additions.push(link);
     seen.add(url);
   }
-  return { additions, duplicates, invalid, excess: Math.max(existing.length + additions.length - 200, 0) };
+  return { additions, conflicts, duplicates, invalid, excess: Math.max(existing.length + additions.length - 200, 0) };
 }
 
 export function recordsFromFile(text) {
@@ -94,16 +98,78 @@ export function transfer(commit) {
       if (file.size > 5000000) throw new Error('Choose a file smaller than 5 MB.');
       const text = await file.text();
       if (!scope.isConnected || input.files[0] !== file) return;
-      const { additions, duplicates, invalid, excess } = preview(initial, recordsFromFile(text));
-      if (!additions.length && !duplicates && !invalid) throw new Error('No bookmarks found in this file.');
+      const { additions, conflicts, duplicates, invalid } = preview(initial, recordsFromFile(text));
+      const rows = [...additions, ...conflicts.map((c) => c.link)];
+      if (!rows.length && !duplicates && !invalid) throw new Error('No bookmarks found in this file.');
+      const selected = new Set(additions.map((_, i) => i));
+      let page = 0;
+      const limit = 200 - initial.length;
       summary.innerHTML = `<p>${additions.length} new · ${duplicates} duplicate · ${invalid} invalid</p>
-        ${excess ? 'Over the limit by ' + excess + '. No bookmarks will be imported.' : ''}
-        <ol>${
-        additions.slice(0, 200).map((l) => `<li>${escapeHTML(l.title)} · ${escapeHTML(domain(l.url))}</li>`).join('')
-      }</ol>`;
-      button.disabled = !additions.length || Boolean(excess);
-      button.onclick = () =>
-        commit(initial.concat(additions), initial.length, 'Imported ' + additions.length + ' bookmarks.', false, 0);
+        ${
+        conflicts.length
+          ? '<p>' + conflicts.length + ' shortcuts in use. Select these rows to import without their shortcuts.</p>'
+          : ''
+      }
+        <div class="actions"><button type="button" class="button tonal" data-none>Clear selection</button>
+        <button type="button" class="button text" data-safe>Select new</button></div>
+        <div class="pick-list" data-rows></div>
+        <div class="pager" ${
+        rows.length <= 50 ? 'hidden' : ''
+      }><button type="button" class="button tonal" data-prev>Previous</button>
+          <span data-page-number></span><button type="button" class="button tonal" data-next>Next</button></div>
+        <p data-result></p>`;
+      const results = $('[data-rows]', scope);
+      const update = () => {
+        button.disabled = !selected.size || selected.size > limit;
+        $('[data-result]', scope).textContent = selected.size + ' selected · ' + limit + ' spaces left' +
+          (selected.size > limit ? ' · Deselect ' + (selected.size - limit) + ' to continue.' : '');
+      };
+      const draw = () => {
+        results.innerHTML = rows.slice(page * 50, page * 50 + 50).map((l, n) => {
+          const i = page * 50 + n, conflict = conflicts[i - additions.length];
+          return `<label class="device-option"><span>${escapeHTML(l.title)}<span class="support">${
+            escapeHTML(domain(l.url))
+          }
+          ${conflict ? ' · Skip shortcut ' + escapeHTML(conflict.shortcut) : ''}</span></span>
+          <input type="checkbox" data-row="${i}" ${selected.has(i) ? 'checked' : ''}></label>`;
+        }).join('');
+        for (const box of $$('[data-row]', results)) {
+          box.onchange = () => {
+            if (box.checked) selected.add(Number(box.dataset.row));
+            else selected.delete(Number(box.dataset.row));
+            update();
+          };
+        }
+        results.scrollTop = 0;
+        $('[data-prev]', scope).disabled = page === 0;
+        $('[data-next]', scope).disabled = (page + 1) * 50 >= rows.length;
+        $('[data-page-number]', scope).textContent = (page + 1) + ' / ' + Math.ceil(rows.length / 50);
+        update();
+      };
+      $('[data-prev]', scope).onclick = () => {
+        page--;
+        draw();
+      };
+      $('[data-next]', scope).onclick = () => {
+        page++;
+        draw();
+      };
+      $('[data-none]', scope).onclick = () => {
+        selected.clear();
+        draw();
+      };
+      $('[data-safe]', scope).onclick = () => {
+        selected.clear();
+        additions.forEach((_, i) => selected.add(i));
+        draw();
+      };
+      draw();
+      button.onclick = () => {
+        const items = rows.filter((_, i) => selected.has(i));
+        if (items.length && items.length <= limit) {
+          commit(initial.concat(items), initial.length, 'Imported ' + items.length + ' bookmarks.', false, 0);
+        }
+      };
     } catch (error) {
       if (input.files[0] !== file) return;
       feedback(scope, error instanceof SyntaxError ? new Error('Invalid JSON. Choose a bookmark export file.') : error);

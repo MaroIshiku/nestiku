@@ -24,7 +24,7 @@ export function isImage(value) {
 }
 
 export function iconOrText(iconValue, title) {
-  return isImage(iconValue) ? `<img src="${escapeAttr(iconValue)}" alt="">` : escapeHTML(iconValue || initials(title));
+  return isImage(iconValue) ? `<img loading="lazy" decoding="async" src="${escapeAttr(iconValue)}" alt="">` : escapeHTML(iconValue || initials(title));
 }
 
 export function safeColor(value) {

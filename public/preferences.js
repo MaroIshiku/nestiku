@@ -24,7 +24,7 @@ export function applyDeviceOptions(settings) {
   const root = document.documentElement;
   root.dataset.layout = settings.layout;
   for (const [key] of options) root.dataset[key] = String(settings[key]);
-  for (const anchor of $$('a[data-index]')) anchor.target = settings.newTab ? '_blank' : '_self';
+  for (const anchor of $$('a[data-index],a[data-favorite]')) anchor.target = settings.newTab ? '_blank' : '_self';
 }
 
 export function deviceControls() {

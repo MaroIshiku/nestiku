@@ -1,3 +1,4 @@
+import { shortcutSearch } from './personal.js';
 import { icon } from './js/icons.js';
 import { condition, weatherSymbol } from './conditions.js';
 import { $, $$, directUrl, domain, escapeAttr as attr, escapeHTML as html, toast } from './js/dom.js';
@@ -99,6 +100,12 @@ export function bindSearch() {
     if (active >= 0) return openBookmark(results[active]);
     const q = input.value.trim();
     if (!q) return;
+    try {
+      const search = shortcutSearch(q);
+      if (search) return location.assign(search);
+    } catch (error) {
+      return toast(error.message, 'error');
+    }
     const alias = exactShortcut(state.links, q);
     if (alias) return openBookmark(alias);
     const direct = directUrl(q);
@@ -194,7 +201,10 @@ export function startDashboard() {
   const ttl = Math.max(5, weather.refreshMinutes || 30) * 60000;
   let inFlight = false;
   async function refresh(force = false) {
-    if (!weather.enabled || !host?.isConnected || document.hidden || inFlight) return;
+    if (
+      !weather.enabled || document.documentElement.classList.contains('minimal') || !host?.isConnected ||
+      document.hidden || inFlight
+    ) return;
     clearTimeout(interval);
     const remaining = (lastWeather?.at || 0) + ttl - Date.now();
     const label = place.name || 'Local weather';
@@ -236,7 +246,7 @@ export function startDashboard() {
       };
       show();
     } catch {
-      if (!host.isConnected) return;
+      if (!host.isConnected || signal.reason?.name === 'AbortError') return;
       host.textContent = label + ' · Weather unavailable ';
       host.title = '';
       const retry = document.createElement('button');
@@ -250,7 +260,7 @@ export function startDashboard() {
       host.append(retry);
     } finally {
       inFlight = false;
-      if (host.isConnected) interval = setTimeout(refresh, ttl);
+      if (host.isConnected && signal.reason?.name !== 'AbortError') interval = setTimeout(refresh, ttl);
     }
   }
   visible = () => {
