@@ -162,6 +162,15 @@ test('existing Compose environment, account updates, devices and bookmark confli
   };
   assert.equal((await put('credentials', update)).status, 400);
   assert.equal((await get('data')).data.settings.name, 'Custom');
+  assert.equal(
+    (await put('credentials', {
+      currentPassword: login.password,
+      displayName: 'Older',
+      original: { displayName: 'Obsolete' },
+    })).status,
+    409,
+  );
+  assert.equal((await get('data')).data.user.displayName, 'Example');
   const third = await call('login', { body: login });
   const changed = await put('credentials', { ...update, passwordConfirm: update.password });
   assert.equal(changed.status, 200);
@@ -229,6 +238,59 @@ test('existing Compose environment, account updates, devices and bookmark confli
   );
   assert.equal((await currentDashboard()).settings.name, before.settings.name);
   assert.equal((await currentDashboard()).links[0].title, 'Version 10');
+  const historyPath = path.join(dir, 'links-history.json');
+  const currentVersions = async () => (await get('admin/links/history', renamed)).data.versions;
+  const kept = await currentVersions();
+  const rename = fs.rename;
+  const proposal = { links: [legacy], revision: (await currentDashboard()).linksRevision };
+  fs.rename = async (from, to) => {
+    if (to === linksPath) throw new Error('Simulated commit error');
+    return rename(from, to);
+  };
+  try {
+    for (let i = 0; i < 10; i++) assert.equal((await put('links', proposal, renamed)).status, 503);
+  } finally {
+    fs.rename = rename;
+  }
+  await initialize();
+  assert.deepEqual(await currentVersions(), kept);
+  assert.equal((await currentDashboard()).linksRevision, proposal.revision);
+  let interrupted = false;
+  fs.rename = async (from, to) => {
+    if (to === linksPath) interrupted = true;
+    if (interrupted && to === historyPath) throw new Error('Simulated interruption after commit');
+    return rename(from, to);
+  };
+  try {
+    assert.equal((await put('links', proposal, renamed)).status, 200);
+  } finally {
+    fs.rename = rename;
+  }
+  await initialize();
+  assert.deepEqual((await currentVersions()).slice(1), kept.slice(0, 9));
+  assert.deepEqual((await currentDashboard()).links, [legacy]);
+  const historyCopy = await fs.readFile(historyPath);
+  await fs.writeFile(historyPath, '{');
+  assert.equal((await request(server, '/readyz')).status, 503);
+  assert.equal((await put('links', { links: [] }, renamed)).data.code, 'HISTORY_UNAVAILABLE');
+  assert.deepEqual((await currentDashboard()).links, [legacy]);
+  await fs.writeFile(historyPath, historyCopy);
+  await fs.rename(linksPath, linksPath + '.held');
+  assert.equal((await request(server, '/readyz')).status, 503);
+  await assert.rejects(fs.access(linksPath), { code: 'ENOENT' });
+  await fs.rename(linksPath + '.held', linksPath);
+  assert.equal((await request(server, '/readyz')).status, 200);
+  assert.equal(
+    (await put('links', { links: [{ ...legacy, url: 'https://test.invalid/' + 'ä'.repeat(360) }] }, renamed)).status,
+    400,
+  );
+  const oldData = await fs.readFile(linksPath);
+  await fs.writeFile(linksPath, JSON.stringify({ links: [{ ...legacy, url: '' }] }));
+  const repair = { links: [legacy], revision: (await currentDashboard()).linksRevision };
+  assert.equal((await put('links', repair, renamed)).data.code, 'REPAIR_REQUIRED');
+  assert.equal((await put('links', { ...repair, repair: true }, renamed)).status, 200);
+  assert.ok((await fs.readdir(dir)).some((n) => n.startsWith('links-repair-')));
+  await fs.writeFile(linksPath, oldData);
   const sessionsPath = path.join(dir, 'sessions.json');
   const sessionsDoc = JSON.parse(await fs.readFile(sessionsPath, 'utf8'));
   sessionsDoc.sessions[0].idleExpiresAt = Date.now() - 1;

@@ -20,16 +20,20 @@ export async function api(url, options = {}) {
   }).catch(error => {
     const reason = error.name === 'TimeoutError' ? 'Request timed out.' : 'Connection interrupted.';
     const hint = method === 'GET' ? 'Check your connection and try again.' : 'Could not confirm the change. Check your connection before retrying.';
-    throw new Error(reason + ' ' + hint);
+    throw Object.assign(new Error(reason + ' ' + hint), {code:'UNCONFIRMED'});
   });
   const data = await response.json().catch(() => null);
   if (generation !== started) throw new Error('Session changed.');
-  if (!data) throw new Error('Unexpected response. Try again.');
+  if (!data) throw Object.assign(new Error('Unexpected response. Check whether your change was saved.'),{code:'UNCONFIRMED'});
   if (data.code === 'AUTH_REQUIRED') window.dispatchEvent(new Event('sessionexpired'));
   if (!response.ok) {
     const error = new Error(data.message || data.error || `HTTP ${response.status}`);
     error.code = data.code || 'HTTP_ERROR';
     error.requestId = data.requestId || response.headers.get('X-Request-ID') || '';
+    if (error.code === 'CSRF_INVALID' && method !== 'GET') {
+      error.message='Your session changed in another tab. Check your edits and try again.';
+      await api('/api/bootstrap').catch(() => {});
+    }
     throw error;
   }
   if (typeof data.csrfToken === 'string') csrfToken = data.csrfToken;

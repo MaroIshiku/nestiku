@@ -1,4 +1,4 @@
-import { shortcutSearch } from './personal.js';
+import { favorite, shortcutSearch } from './personal.js';
 import { icon } from './js/icons.js';
 import { condition, weatherSymbol } from './conditions.js';
 import { $, $$, directUrl, domain, escapeAttr as attr, escapeHTML as html, toast } from './js/dom.js';
@@ -22,7 +22,7 @@ export function matches(links, input) {
       ? 4
       : 5;
     return { link, rank };
-  }).filter((x) => x.rank < 5).sort((a, b) => a.rank - b.rank || Number(!!b.link.pinned) - Number(!!a.link.pinned))
+  }).filter((x) => x.rank < 5).sort((a, b) => a.rank - b.rank || Number(favorite(b.link)) - Number(favorite(a.link)))
     .slice(0, 5).map((x) => x.link);
 }
 
@@ -45,7 +45,10 @@ export function bindSearch() {
     label.textContent = selected.label || selected.name;
     engine.title = selected.name;
   };
-  engine.onchange = updateEngine;
+  engine.onchange = () => {
+    state.tabEngine = engine.value;
+    updateEngine();
+  };
   updateEngine();
   let results = [];
   let active = -1;
@@ -127,9 +130,9 @@ export function searchMarkup() {
     <div class="engine-picker">
     <select id="engine" class="select" aria-label="Search engine for this tab">${
     Object.entries(state.searchEngines).map(([key, v]) =>
-      `<option value="${attr(key)}" ${state.settings.display.searchEngine === key ? 'selected' : ''}>${
-        html(v.name)
-      }</option>`
+      `<option value="${attr(key)}" ${
+        (state.tabEngine || state.settings.display.searchEngine) === key ? 'selected' : ''
+      }>${html(v.name)}</option>`
     ).join('')
   }</select>
     <span aria-hidden="true"><span id="engine-label"></span>${icon('down')}</span>
@@ -231,6 +234,8 @@ export function startDashboard() {
       timezone: place.timezone || 'auto',
     });
     inFlight = true;
+    const retry = $('#retry-weather');
+    if (retry) retry.hidden = true;
     host.textContent = label + ' · Updating…';
     try {
       const response = await fetch('https://api.open-meteo.com/v1/forecast?' + query, { signal });
@@ -249,15 +254,10 @@ export function startDashboard() {
       if (!host.isConnected || signal.reason?.name === 'AbortError') return;
       host.textContent = label + ' · Weather unavailable ';
       host.title = '';
-      const retry = document.createElement('button');
-      retry.type = 'button';
-      retry.className = 'button text';
-      retry.textContent = 'Retry';
-      retry.onclick = (event) => {
-        event.preventDefault();
-        refresh(true);
-      };
-      host.append(retry);
+      if (retry) {
+        retry.hidden = false;
+        retry.onclick = () => refresh(true);
+      }
     } finally {
       inFlight = false;
       if (host.isConnected && signal.reason?.name !== 'AbortError') interval = setTimeout(refresh, ttl);

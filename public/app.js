@@ -4,7 +4,7 @@ import { applyDeviceOptions, bindDeviceOptions, deviceControls, preferences } fr
 import { api, resetApi } from './js/api.js';
 import { $, $$, app, debounce, escapeAttr, escapeHTML, field, initials, selectField, toast } from './js/dom.js';
 import { icon } from './js/icons.js';
-import { closeSheet, openSheet, sheetHeader } from './js/sheets.js';
+import { closeSheet, mayLeaveSheet, openSheet, sheetHeader } from './js/sheets.js';
 import { MODE_LABELS, state, THEME_LABELS } from './js/state.js';
 import { applyTheme, initTheme, preference, storePreference } from './js/theme.js';
 import { accountUpdate, feedback, savePreferences, submission } from './actions.js';
@@ -25,7 +25,47 @@ document.addEventListener('visibilitychange', async () => {
     // Network failures are not sign-outs. Authenticated writes still require a valid session.
   }
 });
-window.addEventListener('hashchange', handleHashRoute);
+let activeHash = location.hash;
+function dirtyAdmin() {
+  return $('#settings-form[data-dirty], .settings-panel #account-form[data-dirty]');
+}
+function mayLeaveAdmin() {
+  const form = dirtyAdmin();
+  if (!form) return true;
+  if (form.getAttribute('aria-busy') === 'true') {
+    toast('Please wait for saving to finish.');
+    return false;
+  }
+  return window.confirm('Discard unsaved changes?');
+}
+window.addEventListener('beforeunload', (event) => {
+  if (dirtyAdmin() || $('#account-sheet [data-dirty]')) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
+window.addEventListener('hashchange', () => {
+  if (!mayLeaveSheet() || !mayLeaveAdmin()) {
+    history.replaceState(null, '', location.pathname + location.search + activeHash);
+    return;
+  }
+  handleHashRoute();
+});
+window.addEventListener('storage', (event) => {
+  if (!state.authenticated || !event.key?.startsWith('nestiku-') || event.key === 'nestiku-last-login') return;
+  readPersonal();
+  applyDeviceOptions(preferences());
+  document.documentElement.classList.toggle('compact', preference('nestiku-compact') === 'true');
+  if (!$('#bookmarks') || $('.psu-sheet')) return;
+  const changed = document.documentElement.classList.contains('minimal') !== personal.minimal;
+  paintDevice();
+  renderBookmarks();
+  if (changed) {
+    stopDashboard();
+    startDashboard();
+  }
+  if (event.key === 'nestiku-personal-v1') startStatus(personal.status);
+});
 window.addEventListener('sessionexpired', () => {
   signedOut();
   toast('Your session ended. Sign in again.', 'error');
@@ -159,9 +199,7 @@ async function submitSetup(event) {
   await api('/api/setup/register', { method: 'POST', body });
   rememberLoginName(body.username);
   toast('Admin account created.');
-  await loadBootstrap();
-  await loadAppData();
-  handleHashRoute();
+  await boot();
 }
 
 function renderLogin() {
@@ -210,9 +248,8 @@ async function submitLogin(event) {
   try {
     await api('/api/login', { method: 'POST', body });
     rememberLoginName(body.username);
-    state.authenticated = true;
-    await loadAppData();
-    handleHashRoute();
+    form.reset();
+    await boot();
   } catch (error) {
     toast(error.message || 'Sign in failed.', 'error');
   } finally {
@@ -237,7 +274,7 @@ function renderStart() {
           </div>
           ${
       state.settings.weather.enabled
-        ? '<details id="outlook"><summary><span id="weather"></span><span class="forecast-label"><span class="forecast-full">Next 6 hours</span><span class="forecast-short">6h</span></span></summary><div role="status"></div></details>'
+        ? '<details id="outlook"><summary><span id="weather"></span><span class="forecast-label"><span class="forecast-full">Next 6 hours</span><span class="forecast-short">6h</span></span></summary><div role="status"></div></details><button class="button tonal" type="button" id="retry-weather" hidden>Retry weather</button>'
         : '<span id="weather" hidden></span>'
     }
         </div>
@@ -374,21 +411,41 @@ function accountPanel(sheet = false) {
   `;
 }
 
+function trackForm(form) {
+  if (!form) return;
+  form.addEventListener('input', () => form.dataset.dirty = 'true');
+}
 function bindAdmin() {
+  trackForm($('#settings-form, #account-form'));
   $$('[data-tab]').forEach((button) =>
     button.addEventListener('click', () => {
+      if (button.dataset.tab === state.activeAdminTab || !mayLeaveAdmin()) return;
       state.activeAdminTab = button.dataset.tab;
       renderAdmin();
     })
   );
   $('#settings-form')?.addEventListener('submit', submission(saveSettings));
   $('#account-form')?.addEventListener('submit', submission(saveAccount));
-  $('[name="locationSearch"]')?.addEventListener('input', debounce(geocode, 350));
+  const city = $('[name=locationSearch]');
+  if (city) {
+    city.oninput = () => $('#geocode-results').replaceChildren();
+    city.addEventListener('input', debounce(geocode, 350));
+    city.onkeydown = (e) => {
+      if (!['ArrowDown', 'Enter'].includes(e.key) || e.isComposing) return;
+      e.preventDefault();
+      const first = $('[data-place]');
+      if (first) first.focus();
+      else if (city.value.trim().length > 1) geocode(e);
+    };
+  }
 }
 
 async function saveSettings(event) {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const target = event.currentTarget;
+  const form = new FormData(target);
+  if (form.get('locationSearch').trim()) throw new Error('Select a location from the results or clear the search.');
+  const changedEngine = state.settings.display.searchEngine !== form.get('searchEngine');
   const settings = {
     name: form.get('name'),
     location: {
@@ -404,14 +461,32 @@ async function saveSettings(event) {
     },
     display: { ...state.settings.display, searchEngine: form.get('searchEngine') },
   };
-  await savePreferences(settings);
-  toast('Settings saved.');
+  target.inert = true;
+  try {
+    await savePreferences(settings);
+    if (changedEngine) state.tabEngine = null;
+    delete target.dataset.dirty;
+    if (target.isConnected) target.elements.namedItem('name').value = state.settings.name;
+    if ($('#bookmarks')) renderStart();
+    toast('Settings saved.');
+  } finally {
+    target.inert = false;
+  }
 }
 
 async function saveAccount(event) {
   const body = accountUpdate(Object.fromEntries(new FormData(event.currentTarget).entries()));
+  const target = event.currentTarget;
+  body.original = {};
+  for (const name of ['displayName', 'username', 'email']) {
+    const old = target.elements[name].defaultValue;
+    if (body[name] === old) delete body[name];
+    else body.original[name] = old;
+  }
   const result = await api('/api/admin/credentials', { method: 'PUT', body });
-  rememberLoginName(result.username || body.username);
+  delete target.dataset.dirty;
+  target.reset();
+  rememberLoginName(result.username || state.user.username);
   const inSheet = Boolean($('#account-sheet'));
   await loadAppData();
   if (inSheet && $('#account-sheet')) {
@@ -450,6 +525,7 @@ async function geocode(event) {
     $$('[data-place]', host).forEach((button) =>
       button.addEventListener('click', () => {
         const item = JSON.parse(button.dataset.place);
+        $('[name=locationSearch]').value = '';
         $('[name="latitude"]').value = item.latitude;
         $('[name="longitude"]').value = item.longitude;
         $('[name="locationName"]').value = item.label;
@@ -511,9 +587,9 @@ async function loadSessions(host) {
     if (!host.isConnected) return;
     host.innerHTML = sessions.map((device) =>
       `<div class="session-row">
-      <div><strong>${escapeHTML(device.device)}</strong><span class="support">Last active ${
-        new Date(device.lastSeenAt).toLocaleString('en-GB')
-      }</span></div>
+      <div><strong>${escapeHTML(device.device)}</strong><span class="support">Signed in ${
+        new Date(device.createdAt).toLocaleString('en-GB')
+      } · Last active ${new Date(device.lastSeenAt).toLocaleString('en-GB')}</span></div>
       ${
         device.current
           ? '<span>Current</span>'
@@ -566,6 +642,8 @@ function openProfileSheet() {
   `);
   $('[data-sheet-account]').addEventListener('click', openAccountSheet);
   $('[data-sheet-admin]').addEventListener('click', () => {
+    if (!mayLeaveAdmin()) return;
+    if (dirtyAdmin()) delete dirtyAdmin().dataset.dirty;
     closeSheet();
     state.activeAdminTab = 'settings';
     navigate('admin');
@@ -653,6 +731,7 @@ function aboutSheetBody() {
 }
 
 function openAccountSheet() {
+  if ($('#settings-form') && !mayLeaveAdmin()) return;
   if ($('#account-form')) {
     closeSheet();
     $('#account-form input').focus();
@@ -660,7 +739,11 @@ function openAccountSheet() {
   }
   openSheet(`${sheetHeader('Account', { back: true })}<div id="account-sheet">${accountPanel(true)}</div>`, {
     onBack: openProfileSheet,
+    dismiss: () =>
+      $('#account-form')?.getAttribute('aria-busy') !== 'true' &&
+      (!$('#account-form[data-dirty]') || window.confirm('Discard unsaved account changes?')),
   });
+  trackForm($('#account-form'));
   $('#account-form').addEventListener('submit', submission(saveAccount));
 }
 
@@ -683,6 +766,7 @@ function navigate(route) {
 
 function handleHashRoute() {
   if (!state.authenticated || !state.settings) return;
+  activeHash = location.hash;
   const route = location.hash.slice(1);
   if (route === 'admin') return renderAdmin();
   state.editingLinks = route === 'edit';
@@ -696,9 +780,11 @@ function signedOut() {
   document.documentElement.classList.remove('minimal');
   delete document.documentElement.dataset.background;
   stopDashboard(true);
+  state.tabEngine = null;
   resetBookmarks();
   Object.assign(state, { authenticated: false, settings: null, user: null, links: [], activeAdminTab: 'settings' });
   closeSheet(false);
+  activeHash = '';
   history.replaceState(null, '', location.pathname);
   renderLogin();
 }

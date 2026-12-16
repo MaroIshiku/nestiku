@@ -74,7 +74,7 @@ async function fits(page) {
       ),
     ];
     return nodes.filter((n) => n.scrollWidth > n.clientWidth + 1).map(
-      (n) => [n.className, n.clientWidth, n.scrollWidth]
+      (n) => [n.className, n.clientWidth, n.scrollWidth],
     );
   });
   expect(overflow, JSON.stringify(page.viewportSize())).toEqual([]);

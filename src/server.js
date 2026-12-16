@@ -140,12 +140,15 @@ app.use(cookieParser());
 app.use(securityHeaders);
 
 app.get('/healthz', (_req, res) => res.json({ ok: true, app: APP.id }));
+const checkHistories = [];
+const recoverHistories = [];
 app.get('/readyz', async (_req, res) => {
   try {
     await Promise.all([
       authStore.read(),
-      linksStore.read(),
-      settingsStore.read(),
+      linksStore.read().then((doc) => validateLinks(doc.links)),
+      settingsStore.read().then((doc) => validatePreferences(doc)),
+      ...checkHistories.map((check) => check()),
       sessionsStore.read(),
       fs.access(DATA_DIR, fs.constants.W_OK),
     ]);
@@ -157,6 +160,7 @@ app.get('/readyz', async (_req, res) => {
 
 app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), { maxAge: IS_PROD ? '1d' : 0 }));
 app.use('/user-icons', requireAuth, express.static(ICON_DIR, { maxAge: '30d', etag: true }));
+app.use('/user-icons', (_req, res) => res.sendStatus(404));
 app.use(express.static(PUBLIC_DIR, {
   extensions: ['html'],
   maxAge: IS_PROD ? '1h' : 0,
@@ -378,11 +382,55 @@ app.delete(
 function updateDocument(endpoint, queue, store, isLinks) {
   const history = new JsonStore(path.join(DATA_DIR, endpoint + '-history.json'), { versions: [] });
   const sanitize = (value) => isLinks ? validateLinks(value) : validateSettings(value);
+  // A prepared snapshot counts only once the destination matches the proposed revision.
+  // Never evict the tenth valid entry before the main file is committed.
+  async function versionsFor(current) {
+    const doc = await history.read('optional');
+    const { pending, versions } = doc;
+    if (!Array.isArray(versions) || versions.length > 10) throw new Error('Invalid history');
+    for (const entry of pending ? [pending.entry, ...versions] : versions) {
+      if (
+        !entry || typeof entry.id !== 'string' || !Number.isFinite(entry.at) ||
+        (isLinks ? !Array.isArray(entry.value) : !entry.value?.display)
+      ) throw new Error('Invalid version');
+    }
+    if (!pending) return versions;
+    if (current === undefined) {
+      const live = await store.read();
+      current = isLinks ? live.links : live;
+    }
+    const key = revision(current);
+    if (key === pending.before) return versions;
+    if (key !== pending.after) throw new Error('History and data disagree');
+    return [pending.entry, ...versions.slice(0, 9)];
+  }
+  recoverHistories.push(async () => {
+    try {
+      const historyDoc = await history.read('optional');
+      if (historyDoc.pending) await history.write({ versions: await versionsFor() });
+    } catch {
+      console.warn('History needs attention for ' + endpoint);
+    }
+  });
+  checkHistories.push(() => queue(() => versionsFor()));
+  const unavailable = (req, res) =>
+    sendError(
+      req,
+      res,
+      503,
+      'HISTORY_UNAVAILABLE',
+      'Version history unavailable. Your current data is unchanged. Check the data volume and backups.',
+    );
   app.get(
     '/api/admin/' + endpoint + '/history',
-    asyncRoute((_req, res) =>
+    asyncRoute((req, res) =>
       queue(async () => {
-        const { versions } = await history.read();
+        let versions;
+        try {
+          versions = await versionsFor();
+        } catch {
+          return unavailable(req, res);
+        }
         res.json({
           versions: versions.map(({ id, at, value }) => ({
             id,
@@ -413,11 +461,15 @@ function updateDocument(endpoint, queue, store, isLinks) {
           );
         }
         let value;
-        let historyDoc;
+        let versions;
+        try {
+          versions = await versionsFor(current);
+        } catch {
+          return unavailable(req, res);
+        }
         if (input.restore !== undefined) {
           if (!input.revision) return sendError(req, res, 409, 'STALE_DATA', 'Reload before restoring.');
-          historyDoc = await history.read();
-          const saved = historyDoc.versions.find((entry) => entry.id === input.restore);
+          const saved = versions.find((entry) => entry.id === input.restore);
           if (!saved) return sendError(req, res, 404, 'VERSION_MISSING', 'This version is no longer available.');
           value = saved.value;
         } else {
@@ -430,10 +482,46 @@ function updateDocument(endpoint, queue, store, isLinks) {
           return sendError(req, res, 400, endpoint.toUpperCase() + '_INVALID', error.message);
         }
         if (revision(current) !== revision(value)) {
-          const { versions } = historyDoc || await history.read();
-          const snapshot = { id: crypto.randomUUID(), at: Date.now(), value: sanitize(current) };
-          await history.write({ versions: [snapshot, ...versions.slice(0, 9)] });
-          await store.write(isLinks ? { links: value } : value);
+          let snapshot;
+          try {
+            snapshot = sanitize(current);
+          } catch {
+            if (!isLinks || !input.revision || input.repair !== true) {
+              return sendError(
+                req,
+                res,
+                409,
+                'REPAIR_REQUIRED',
+                'The old list contains invalid entries. Save a separate copy before replacing it with the corrected list?',
+              );
+            }
+            await fs.copyFile(
+              store.filePath,
+              path.join(DATA_DIR, 'links-repair-' + crypto.randomUUID() + '.json'),
+              fs.constants.COPYFILE_EXCL,
+            );
+          }
+          const entry = { id: crypto.randomUUID(), at: Date.now(), value: snapshot };
+          try {
+            if (snapshot) {
+              await history.write({ versions, pending: { entry, before: revision(current), after: revision(value) } });
+            }
+            await store.write(isLinks ? { links: value } : value);
+          } catch {
+            return sendError(
+              req,
+              res,
+              503,
+              'SAVE_FAILED',
+              'Save failed. Your previous version is unchanged. Check available storage and try again.',
+            );
+          }
+          // If cleanup fails, versionsFor resolves the journal from the main file on the next read.
+          if (snapshot) {
+            await history.write({ versions: [entry, ...versions.slice(0, 9)] }).catch(() =>
+              console.warn('History compaction deferred for ' + endpoint)
+            );
+          }
         }
         res.json({
           ok: true,
@@ -469,6 +557,19 @@ app.put(
           await delay(350);
           await audit(req, 'credentials_change', auth.username, 'failure', auth.username);
           return sendError(req, res, 401, 'REAUTH_FAILED', 'Current password is incorrect.');
+        }
+        if (body.original) {
+          for (const field of ['username', 'displayName', 'email']) {
+            if (Object.hasOwn(body, field) && body.original[field] !== (auth[field] || '')) {
+              return sendError(
+                req,
+                res,
+                409,
+                'STALE_DATA',
+                'This profile field changed on another device. Reload before editing it again.',
+              );
+            }
+          }
         }
         const previousUsername = auth.username;
         const previousName = auth.displayName;
@@ -634,19 +735,27 @@ app.get('*', (req, res) => {
 
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
-  console.error(`[${req.requestId}]`, error);
+  if (error.type === 'entity.too.large') {
+    return sendError(req, res, 413, 'TOO_LARGE', 'Too much data. Choose fewer entries or shorten addresses.');
+  }
+  if (error.type === 'entity.parse.failed') return sendError(req, res, 400, 'INVALID_JSON', 'Invalid JSON.');
+  console.error(`[${req.requestId}]`, error.message);
   return sendError(req, res, 500, 'INTERNAL_ERROR', 'An unexpected error occurred.');
 });
 
 async function initialize() {
   await ensureSessionSecret();
+  // Only initial setup creates missing dashboard files. Routine reads never initialize data.
+  const auth = await authStore.read('create');
+  const mode = hasAdmin(auth) ? undefined : 'create';
   await Promise.all([
     ensureAuthState(),
-    linksStore.read(),
-    settingsStore.read(),
-    sessionsStore.read(),
-    auditStore.read(),
+    linksStore.read(mode),
+    settingsStore.read(mode),
+    sessionsStore.read('create'),
+    auditStore.read('create'),
   ]);
+  await Promise.all(recoverHistories.map((recover) => recover()));
 }
 module.exports = { app, initialize };
 
@@ -993,7 +1102,7 @@ function validateSettings(input) {
   if (input.weather && typeof input.weather === 'object') {
     out.weather.enabled = !!input.weather.enabled;
     if (['celsius', 'fahrenheit'].includes(input.weather.unit)) out.weather.unit = input.weather.unit;
-    const refresh = parseInt(input.weather.refreshMinutes, 10);
+    const refresh = Number(input.weather.refreshMinutes);
     if (Number.isInteger(refresh) && refresh >= 5 && refresh <= 720) out.weather.refreshMinutes = refresh;
   }
   if (input.display && typeof input.display === 'object') {
@@ -1057,7 +1166,8 @@ function resolveListenHost(value) {
 }
 
 function parseHttpUrl(raw, label = 'URL') {
-  let value = clean(raw, 2048);
+  let value = typeof raw === 'string' ? raw.trim() : '';
+  if (value.length > 2048) throw new Error('Address exceeds 2,048 characters.');
   if (!value) throw new Error(`${label} is required.`);
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value) && /^[^\s.]+\.[^\s]+/.test(value)) value = `https://${value}`;
   let url;
@@ -1067,6 +1177,7 @@ function parseHttpUrl(raw, label = 'URL') {
     throw new Error(`${label} is invalid.`);
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error(`${label} must use http or https.`);
+  if (url.href.length > 2048) throw new Error('Encoded address exceeds 2,048 characters.');
   return url;
 }
 
@@ -1268,7 +1379,10 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function validatePreferences({ location, weather }) {
+function validatePreferences({ location, weather, name }) {
+  if (typeof name === 'string' && name.trim().length > 80) {
+    throw new Error('Use up to 80 characters for your greeting name.');
+  }
   for (const [field, limit] of [['latitude', 90], ['longitude', 180]]) {
     const value = location?.[field];
     if (

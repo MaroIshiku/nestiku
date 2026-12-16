@@ -45,3 +45,17 @@ test('importing a shortcut collision requires an explicit selection without that
   assert.equal(result.conflicts[0].link.icon, '@photos');
   assert.equal('shortcut' in result.conflicts[0].link, false);
 });
+
+test('selected imports retain file order and release unclaimed shortcuts', async () => {
+  const { preview, chosenRows } = await import('../public/transfer.js');
+  const records = ['alpha', 'beta', 'gamma'].map((title, i) => ({
+    title,
+    url: 'https://' + title + '.test/',
+    shortcut: i < 2 ? 'x' : '',
+  }));
+  const { rows } = preview([], records);
+  const picked = chosenRows([], rows, new Set([1, 2]));
+  assert.equal(picked[1].shortcut, 'x');
+  assert.deepEqual(picked.map((l) => l.title), ['alpha', 'beta', 'gamma']);
+  assert.equal(chosenRows([], rows, new Set([0, 1]))[1].shortcut, undefined);
+});

@@ -56,7 +56,7 @@ export function bindQuick(card, index, editor, commit, refresh) {
       `${sheetHeader('Quick actions')}<div class="form" id="quick">
       <strong>${html(link.title)}</strong><span class="support">${html(domain(link.url))}</span>
       <button class="button filled" type="button" data-edit> Edit bookmark</button>
-      <button class="button tonal" type="button" data-move>Move to position</button>
+      <button class="button tonal" type="button" data-move>Move in shared order</button>
       <button class="button tonal" type="button" data-local>${favorite(link) ? 'Unpin' : 'Pin'} on this device</button>
       ${override ? '<button class="button text" type="button" data-shared>Use shared favorite setting</button>' : ''}
       <button class="button tonal" type="button" data-pin>${link.pinned ? 'Unpin' : 'Pin'} for all devices</button>
@@ -167,8 +167,8 @@ export function changeMany(links, indices, action, value) {
   return links.map((link, index) =>
     !selected.has(index)
       ? link
-      : action === 'group'
-      ? { ...link, group: value.trim() }
+      : action === 'group' || action === 'clear'
+      ? { ...link, group: action === 'clear' ? '' : value.trim() }
       : { ...link, pinned: action === 'pin' }
   );
 }
@@ -188,14 +188,21 @@ export function bulk(links, commit) {
       ).join('')
     }</div>
       ${
-      selectField('Action', 'operation', [['group', 'Set group'], ['move', 'Move together'], ['pin', 'Pin'], [
-        'unpin',
-        'Unpin',
-      ], ['delete', 'Delete']], 'group')
+      selectField('Action', 'operation', [
+        ['group', 'Set group'],
+        ['clear', 'Remove from group'],
+        ['move', 'Move together'],
+        ['pin', 'Pin'],
+        [
+          'unpin',
+          'Unpin',
+        ],
+        ['delete', 'Delete'],
+      ], 'group')
     }
-      ${field('Group (leave blank to clear)', 'group', 'text', 'off', false)}
+      ${field('New group', 'group', 'text', 'off', false)}
       ${field('First position', 'position', 'number', 'off', false, '1')}
-      <button type="submit" class="button filled" disabled>Apply</button>
+      <div class="actions selection-actions"><span class="support" role="status" data-hidden></span><button type="button" class="button tonal" data-show hidden>Show all</button><button type="submit" class="button filled" disabled>Apply</button></div>
     </form>`,
     { dismiss: () => !$('#bulk')?.inert },
   );
@@ -214,6 +221,10 @@ export function bulk(links, commit) {
     all.indeterminate = !all.checked && matching.some((b) => b.checked);
     all.disabled = !matching.length;
     selected = choices.filter((b) => b.checked).map((b) => Number(b.dataset.option));
+    const hidden = selected.filter((i) => choices[i].parentElement.hidden).length;
+    $('[data-hidden]', form).textContent = hidden ? hidden + ' selected outside this filter' : '';
+    $('[data-show]', form).hidden = !hidden;
+    fields.group.required = fields.operation.value === 'group';
     fields.group.parentElement.hidden = fields.group.disabled = fields.operation.value !== 'group';
     fields.position.parentElement.hidden = fields.position.disabled = fields.operation.value !== 'move';
     fields.position.required = !fields.position.disabled;
@@ -221,6 +232,13 @@ export function bulk(links, commit) {
     fields.position.max = links.length - selected.length + 1;
     submit.disabled = !selected.length;
     submit.textContent = 'Apply to ' + selected.length + ' selected';
+  };
+  fields.query.onkeydown = (e) => {
+    if (e.key === 'Enter') e.preventDefault();
+  };
+  $('[data-show]', form).onclick = () => {
+    fields.query.value = '';
+    update();
   };
   all.onchange = () => {
     for (const b of choices) if (!b.parentElement.hidden) b.checked = all.checked;
@@ -235,6 +253,12 @@ export function bulk(links, commit) {
     e.preventDefault();
     if (!selected.length) return;
     const action = fields.operation.value;
+    if (action === 'group' && !fields.group.value.trim()) {
+      return feedback(form, new Error('Enter a group name or choose Remove from group.'));
+    }
+    if (action === 'clear' && !window.confirm('Remove ' + selected.length + ' selected bookmarks from their groups?')) {
+      return;
+    }
     if (action === 'delete' && !window.confirm('Delete ' + selected.length + ' selected bookmarks?')) return;
     const next = changeMany(links, selected, action, action === 'move' ? fields.position.value : fields.group.value);
     const target = action === 'move'

@@ -27,7 +27,8 @@
         ],
         "e2e": [
           "tests/ui/design-accessibility.spec.js",
-          "tests/ui/mobile.spec.js"
+          "tests/ui/mobile.spec.js",
+          "tests/ui/upgrade.spec.js"
         ],
         "security": [
           ".ishiku/kit/scripts/compliance-test"
@@ -55,7 +56,8 @@
           "tests/flows.test.js"
         ],
         "e2e": [
-          "tests/ui/design-accessibility.spec.js"
+          "tests/ui/design-accessibility.spec.js",
+          "tests/ui/upgrade.spec.js"
         ],
         "security": [
           "tests/auth.test.js",
@@ -101,7 +103,8 @@
         ],
         "e2e": [
           "tests/ui/design-accessibility.spec.js",
-          "tests/ui/mobile.spec.js"
+          "tests/ui/mobile.spec.js",
+          "tests/ui/upgrade.spec.js"
         ],
         "security": [
           ".ishiku/kit/scripts/compliance-test"
@@ -118,7 +121,8 @@
         "README.md",
         "docker-compose.env.yml",
         "src/server.js",
-        "public/recovery.js"
+        "public/recovery.js",
+        "src/storage.js"
       ],
       "tests": {
         "unit": [],
@@ -129,7 +133,8 @@
         ],
         "e2e": [
           "tests/ui/design-accessibility.spec.js",
-          "tests/ui/mobile.spec.js"
+          "tests/ui/mobile.spec.js",
+          "tests/ui/upgrade.spec.js"
         ],
         "security": [
           ".ishiku/kit/scripts/compliance-test",

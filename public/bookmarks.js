@@ -1,4 +1,4 @@
-import { favorite, personal, sorted } from './personal.js';
+import { deviceKey, favorite, localPin, personal, sorted } from './personal.js';
 import { bindQuick, bulk, localIcon, localPicker } from './organize.js';
 import { displayStatus } from './recovery.js';
 import { transfer } from './transfer.js';
@@ -23,6 +23,13 @@ import { feedback, savePreferences, submission } from './actions.js';
 
 const sizes = { '2x2': 4, '3x2': 6, '4x2': 8, '3x3': 9, '3x4': 12 };
 const collapsed = new Set();
+function loadCollapsed() {
+  collapsed.clear();
+  try {
+    const names = JSON.parse(localStorage.getItem('nestiku-folded'));
+    if (Array.isArray(names)) { for (const name of names) collapsed.add(name); }
+  } catch {}
+}
 let filter = '';
 let undo = null;
 let pending = false;
@@ -68,7 +75,7 @@ function tile({ link, index }) {
     localIcon(link.icon) || iconOrText(link.icon, link.title)
   }</span>
     <span class="link-text"><span class="link-title">${
-    (state.editingLinks ? link.pinned : favorite(link)) ? '<span aria-label="Pinned" role="img">★ </span>' : ''
+    favorite(link) ? '<span aria-label="Pinned" role="img">★ </span>' : ''
   }${title}</span>
     <span class="link-domain">${html(domain(link.url))}</span>${
     link.group ? `<span class="link-group">${html(link.group)}</span>` : ''
@@ -123,6 +130,7 @@ function pager(page, pages) {
 }
 
 function grouped(entries, classes) {
+  loadCollapsed();
   const groups = new Map();
   for (const entry of entries) {
     const key = entry.link.group || '';
@@ -153,6 +161,7 @@ export function renderBookmarks(focus) {
   const host = $('#bookmarks');
   if (!host) return;
   const { list, preset, count } = layout(state.settings.display);
+  if (undo && undo.revision !== state.linksRevision) undo = null;
   const links = state.links;
   const groups = [...new Set(links.map((l) => l.group).filter(Boolean))].sort();
   const filters = [['', 'All'], ['pinned', 'Pinned'], ...groups.map((g) => ['g:' + g, g])];
@@ -249,8 +258,15 @@ export function renderBookmarks(focus) {
   for (const group of $$('[data-group]', host)) {
     group.ontoggle = () => {
       if (!group.isConnected) return;
+      if (group.open === !collapsed.has(group.dataset.group)) return;
       if (group.open) collapsed.delete(group.dataset.group);
       else collapsed.add(group.dataset.group);
+      try {
+        localStorage.setItem(
+          'nestiku-folded',
+          JSON.stringify([...collapsed].filter((n) => groups.includes(n) || n === '')),
+        );
+      } catch {}
     };
   }
   if (!editing) {
@@ -378,16 +394,49 @@ async function changeLayout(patch, focus) {
   }
 }
 
-async function commit(links, index, message, restoring = false, original = index) {
+function sameLinks(actual, expected) {
+  const normalize = (
+    link,
+  ) => [link.title, link.url, link.icon, link.color, !!link.pinned, link.group || '', link.shortcut || ''];
+  return Array.isArray(actual) && JSON.stringify(actual.map(normalize)) === JSON.stringify(expected.map(normalize));
+}
+
+async function commit(links, index, message, restoring = false, original = index, edited = false) {
   if (pending) return;
   const host = $('#bookmarks');
   const form = $('#bookmark-form, #bookmark-transfer, #bulk, #quick');
   pending = host.inert = true;
   if (form) form.inert = true;
   try {
-    const result = await api('/api/admin/links', { method: 'PUT', body: { links, revision: state.linksRevision } });
+    const body = { links, revision: restoring ? undo.revision : state.linksRevision };
+    let result;
+    try {
+      result = await api('/api/admin/links', { method: 'PUT', body });
+    } catch (error) {
+      if (error.code === 'REPAIR_REQUIRED' && window.confirm(error.message)) {
+        result = await api('/api/admin/links', { method: 'PUT', body: { ...body, repair: true } });
+      } else if (error.code === 'UNCONFIRMED' && body.revision) {
+        const fresh = await api('/api/data').catch(() => null);
+        if (!fresh?.linksRevision || !sameLinks(fresh.links, links)) throw error;
+        result = { links: fresh.links, revision: fresh.linksRevision };
+      } else throw error;
+    }
     const previousFilter = undo?.filter || '';
-    undo = restoring ? null : { links: state.links, index: original, message, filter };
+    const previous = edited ? state.links[original] : null;
+    const updated = result.links[index];
+    if (
+      previous && updated && deviceKey(previous) !== deviceKey(updated) &&
+      Object.hasOwn(personal.pins, deviceKey(previous)) &&
+      state.links.filter((x) => deviceKey(x) === deviceKey(previous)).length === 1 &&
+      result.links.filter((x) => deviceKey(x) === deviceKey(updated)).length === 1
+    ) {
+      try {
+        localPin(updated, favorite(previous));
+      } catch {
+        toast('Saved, but device favorites could not be updated.', 'error');
+      }
+    }
+    undo = restoring ? null : { links: state.links, index: original, message, filter, revision: result.revision };
     state.links = result.links;
     state.linksRevision = result.revision;
     if (restoring) filter = previousFilter;
@@ -395,7 +444,7 @@ async function commit(links, index, message, restoring = false, original = index
     let position = visible().findIndex((entry) => entry.index === index);
     if (position < 0) {
       filter = '';
-      position = index;
+      position = Math.max(0, visible().findIndex((entry) => entry.index === index));
     }
     state.linkPage = Math.floor(position / layout(state.settings.display).count);
     if (form?.isConnected) closeSheet(false);
@@ -436,7 +485,7 @@ function editor(index = -1) {
       ${field('URL', 'url', 'text', 'off', true, link.url, 'https:// or http://')}
       <div class="support" id="duplicate" role="status"></div>
       ${field('Title', 'title', 'text', 'off', true, link.title)}
-      <label class="toggle-row list-row"><span aria-hidden="true">★</span>Pin bookmark<input type="checkbox" name="pinned" ${
+      <label class="toggle-row list-row"><span aria-hidden="true">★</span>Pin on all devices<input type="checkbox" name="pinned" ${
       link.pinned ? 'checked' : ''
     }></label>
       <div class="form-row">${field('Group', 'group', 'text', 'off', false, link.group)}
@@ -567,8 +616,10 @@ function editor(index = -1) {
   }
   form.onsubmit = submission(async () => {
     const url = directUrl(fields.url.value.trim());
-    if (!url) {
-      fields.url.setCustomValidity('Enter a valid HTTP or HTTPS address.');
+    if (!url || url.length > 2048) {
+      fields.url.setCustomValidity(
+        url ? 'Encoded address exceeds 2,048 characters.' : 'Enter a valid HTTP or HTTPS address.',
+      );
       fields.url.reportValidity();
       return;
     }
@@ -596,6 +647,7 @@ function editor(index = -1) {
       'Saved ' + title + '.',
       false,
       isNew ? Math.max(0, position - 1) : index,
+      !isNew,
     );
   });
   (isNew ? fields.url : fields.title).focus();

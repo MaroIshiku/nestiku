@@ -98,11 +98,19 @@ The admin password must be at least 12 characters long and must not match the se
 - security-relevant sign-in, credential and session events are retained in `/data/audit.json` with request IDs and without secrets
 - API errors include a stable code, message and request ID while retaining the legacy `error` field for compatibility
 
+## Saving and recovery in 2.4.1
+
+A browser checks the saved list after a lost response. An old undo is invalidated when the list is refreshed from a newer revision. Account forms submit changed profile fields and their original values to detect overlapping edits. Reload existing tabs after upgrading.
+
+The history file can contain a pending snapshot while a save is in progress. The server compares the live revision with both sides of that change on restart. A failed main write leaves the ten committed entries intact. If a history file cannot be read, readiness reports a problem and that category stays read-only. Back up the entire directory before investigating. Restore the matching files from a known good snapshot. Do not remove the live data or start a new setup on an unexpected empty mount.
+
+The readiness check never creates missing files. Startup initializes new installations. An existing account requires its links and settings files. When correcting invalid old bookmarks, saving the validated replacement requires confirmation and preserves the original list in a separate private links-repair file under the data directory. Keep this file with your private backups.
+
 ## Personalize the start page
 
 Open **Profile → Start page** to choose what comes first (clock and weather, search or bookmarks), tile size, sort order and background. Enable a scrollable favorites bar, collapsible groups or Minimal view. Edit still uses the shared order and page controls. The default layout stays unchanged until you choose an option.
 
-These choices, device favorites and custom search shortcuts live in browser storage. A device pin overrides the shared setting for that bookmark title and URL. Reset device favorites to follow the shared pins again. Renaming a bookmark or changing its address gives it a new local identity.
+These choices, device favorites and custom search shortcuts live in browser storage. A device pin overrides the shared setting for that bookmark title and URL. Reset device favorites to follow the shared pins again. An unambiguous rename on this browser carries the local favorite setting forward. Other devices still identify a bookmark by its title and address.
 
 A local photo stays in this browser. Choose a JPEG, PNG or WebP up to 6 MB and 24 megapixels. The browser saves a resized JPEG. Anyone with access to the browser profile can access this data even after sign-out. Use Remove photo to erase the saved copy.
 
