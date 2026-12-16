@@ -1,3 +1,4 @@
+import { bindTarget, destination, targetControls } from './navigation.js';
 import { $, $$, domain, escapeAttr as attr, escapeHTML as html, field, selectField, toast } from './js/dom.js';
 import { state } from './js/state.js';
 import { deviceKey, favorite, localPin, personal } from './personal.js';
@@ -51,24 +52,28 @@ export function bindQuick(card, index, editor, commit, refresh) {
   const quick = () => {
     if (!card.isConnected || state.links[index] !== link || $('.psu-sheet')) return;
     card.focus({ preventScroll: true });
+    const url = destination(link);
     const override = Object.hasOwn(personal.pins, deviceKey(link));
     openSheet(
       `${sheetHeader('Quick actions')}<div class="form" id="quick">
-      <strong>${html(link.title)}</strong><span class="support">${html(domain(link.url))}</span>
+      <strong>${html(link.title)}</strong><span class="support">${html(domain(url))}</span>
       <button class="button filled" type="button" data-edit> Edit bookmark</button>
       <button class="button tonal" type="button" data-move>Move in shared order</button>
       <button class="button tonal" type="button" data-local>${favorite(link) ? 'Unpin' : 'Pin'} on this device</button>
       ${override ? '<button class="button text" type="button" data-shared>Use shared favorite setting</button>' : ''}
       <button class="button tonal" type="button" data-pin>${link.pinned ? 'Unpin' : 'Pin'} for all devices</button>
       <button class="button tonal" type="button" data-copy>Copy address</button>
+      ${targetControls(link)}
       </div>`,
       { dismiss: () => !$('#quick')?.inert },
     );
     const scope = $('#quick');
+    bindTarget(link, refresh);
     $('[data-edit]', scope).onclick = () => editor(index);
     $('[data-move]', scope).onclick = () => {
       editor(index);
       const position = $('#bookmark-form [name=position]');
+      position.closest('details').open = true;
       position.focus();
       position.scrollIntoView({ block: 'center' });
     };
@@ -91,7 +96,7 @@ export function bindQuick(card, index, editor, commit, refresh) {
     };
     $('[data-copy]', scope).onclick = async () => {
       try {
-        await navigator.clipboard.writeText(link.url);
+        await navigator.clipboard.writeText(url);
         if (scope.isConnected) {
           closeSheet();
           toast('Address copied.');
@@ -102,7 +107,7 @@ export function bindQuick(card, index, editor, commit, refresh) {
           scope.insertAdjacentHTML(
             'beforeend',
             `<label class="field">Copy manually<input class="input" id="copy-address" readonly value="${
-              attr(link.url)
+              attr(url)
             }"></label>`,
           );
         }
@@ -150,6 +155,7 @@ export function bindQuick(card, index, editor, commit, refresh) {
       quick();
     }
   });
+  return quick;
 }
 
 export function changeMany(links, indices, action, value) {

@@ -1,4 +1,6 @@
-import { deviceKey, favorite, localPin, personal, sorted } from './personal.js';
+import { manageGroups, orderGroups } from './groups.js';
+import { copyOptions, destination, details, favoriteOrder, recentKeys, remember } from './navigation.js';
+import { deviceKey, favorite, localPin, personal, savePersonal, sorted } from './personal.js';
 import { bindQuick, bulk, localIcon, localPicker } from './organize.js';
 import { displayStatus } from './recovery.js';
 import { transfer } from './transfer.js';
@@ -23,19 +25,36 @@ import { feedback, savePreferences, submission } from './actions.js';
 
 const sizes = { '2x2': 4, '3x2': 6, '4x2': 8, '3x3': 9, '3x4': 12 };
 const collapsed = new Set();
-function loadCollapsed() {
+function loadCollapsed(keys) {
   collapsed.clear();
   try {
     const names = JSON.parse(localStorage.getItem('nestiku-folded'));
     if (Array.isArray(names)) { for (const name of names) collapsed.add(name); }
+    const known = JSON.parse(localStorage.getItem('nestiku-known-groups'));
+    if (personal.startFolded) {
+      for (const key of keys) if (!Array.isArray(known) || !known.includes(key)) collapsed.add(key);
+    }
   } catch {}
 }
 let filter = '';
 let undo = null;
 let pending = false;
+let resume = true;
+const positionKey = 'nestiku-last-view';
+function savePosition() {
+  try {
+    if (!personal.resume) {
+      localStorage.removeItem(positionKey);
+      return;
+    }
+    const current = filter === 'pinned' ? 'pinned' : filter ? deviceKey({ url: 'group', title: filter.slice(2) }) : '';
+    localStorage.setItem(positionKey, JSON.stringify({ current, page: state.linkPage }));
+  } catch {}
+}
 
 export function resetBookmarks() {
   collapsed.clear();
+  resume = true;
   filter = '';
   undo = null;
   pending = false;
@@ -47,7 +66,9 @@ export function layout(display) {
   const preset = Object.hasOwn(sizes, display.gridPreset)
     ? display.gridPreset
     : Object.keys(sizes).find((k) => sizes[k] === display.linksPerPage) || '3x2';
-  const list = display.linkView === 'list';
+  const list =
+    (!state.editingLinks && ['grid', 'list'].includes(personal.localView) ? personal.localView : display.linkView) ===
+      'list';
   const count = list
     ? Math.max(1, Math.min(15, Number(display.listPerPage || display.linksPerPage) || 6))
     : sizes[preset];
@@ -69,21 +90,26 @@ function visible() {
 }
 
 function tile({ link, index }) {
+  const url = state.editingLinks ? link.url : destination(link);
+  const image = !state.editingLinks && details(link).image;
   const label = attr(link.title);
   const title = html(link.title);
   const content = `<span class="link-icon c${Number(link.color) || 0}">${
-    localIcon(link.icon) || iconOrText(link.icon, link.title)
+    image ? `<img src="${attr(image)}" alt="">` : localIcon(link.icon) || iconOrText(link.icon, link.title)
   }</span>
     <span class="link-text"><span class="link-title">${
-    favorite(link) ? '<span aria-label="Pinned" role="img">★ </span>' : ''
+    personal.showStar && favorite(link) ? '<span aria-label="Pinned" role="img">★ </span>' : ''
   }${title}</span>
-    <span class="link-domain">${html(domain(link.url))}</span>${
+    <span class="link-domain">${html(domain(url))}</span>${
     link.group ? `<span class="link-group">${html(link.group)}</span>` : ''
   }<span class="monitor" data-monitor="${index}" hidden></span></span>`;
   if (!state.editingLinks) {
-    return `<a class="link-card card" aria-keyshortcuts="Shift+F10" data-index="${index}" target="${
+    const tileLink = `<a class="link-card card" aria-keyshortcuts="Shift+F10" data-index="${index}" target="${
       document.documentElement.dataset.newTab === 'true' ? '_blank' : '_self'
-    }" href="${attr(link.url)}" title="${label} · ${attr(domain(link.url))}" rel="noopener noreferrer">${content}</a>`;
+    }" href="${attr(url)}" title="${label} · ${attr(domain(url))}" rel="noopener noreferrer">${content}</a>`;
+    return personal.showActions
+      ? `<div class="tile-shell">${tileLink}<button type="button" class="icon-button" data-more aria-label="Quick actions for ${label}">•••</button></div>`
+      : tileLink;
   }
   return `<button type="button" class="link-card card editable-link" draggable="${!filter}" data-index="${index}" aria-label="Edit ${label}">
     ${content}<span class="edit-chip">${icon('edit')} Edit</span></button>`;
@@ -130,31 +156,59 @@ function pager(page, pages) {
 }
 
 function grouped(entries, classes) {
-  loadCollapsed();
   const groups = new Map();
   for (const entry of entries) {
     const key = entry.link.group || '';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(entry);
   }
-  return [...groups].map(([key, items]) =>
-    `<details class="bookmark-group" data-group="${attr(key)}" ${collapsed.has(key) ? '' : 'open'}>
-    <summary>${html(key || 'Ungrouped')} <span>${items.length}</span></summary>
+  loadCollapsed([...groups.keys()]);
+  return `<div class="group-tools"><button class="button text" type="button" data-fold>${
+    [...groups.keys()].some((k) => !collapsed.has(k)) ? 'Collapse all' : 'Expand all'
+  }</button>
+    <button class="button text" type="button" data-groups>Manage groups</button></div>${
+    groups.size > 2
+      ? `<div class="jump-groups">${
+        selectField('Jump to group', 'groupJump', [
+          ['', 'Choose a group'],
+          ...orderGroups(groups).map(([k, items], i) => [String(i), (k || 'Ungrouped') + ' (' + items.length + ')']),
+        ], '')
+      }</div>`
+      : ''
+  }` +
+    orderGroups(groups).map(([key, items, mark]) =>
+      `<details class="bookmark-group" data-group="${attr(key)}" ${collapsed.has(key) ? '' : 'open'}>
+    <summary>${mark ? '<span aria-hidden="true">' + mark + '</span> ' : ''}${
+        html(key || 'Ungrouped')
+      } <span>${items.length}</span></summary>
     <div class="${classes}">${items.map(tile).join('')}</div>
+    ${groups.size > 2 ? '<button class="button text" type="button" data-return-groups>Back to groups</button>' : ''}
     </details>`
-  ).join('');
+    ).join('');
 }
 function shelf(links) {
-  if (!personal.shelf || state.editingLinks || filter === 'pinned') return '';
-  const pinned = sorted(links.map((link, index) => ({ link, index })).filter(({ link }) => favorite(link)));
-  if (!pinned.length) return '';
-  return `<nav class="favorites" aria-label="Favorites">${
-    pinned.map(({ link, index }) =>
-      `<a class="button tonal" data-favorite="${index}" href="${attr(link.url)}" rel="noopener noreferrer" target="${
-        document.documentElement.dataset.newTab === 'true' ? '_blank' : '_self'
-      }"><span aria-hidden="true">★</span>${html(link.title)}</a>`
-    ).join('')
-  }</nav>`;
+  if (state.editingLinks) return '';
+  const entries = links.map((link, index) => ({ link, index }));
+  const pinned = personal.shelf && filter !== 'pinned'
+    ? favoriteOrder(sorted(entries.filter(({ link }) => favorite(link))))
+    : [];
+  const recent = personal.recent
+    ? recentKeys().map((key) => entries.find(({ link }) => deviceKey(link) === key)).filter(Boolean)
+    : [];
+  function row(items, name, mark, mode) {
+    if (!items.length) return '';
+    return `<nav class="favorites" aria-label="${name}" data-kind="${mode}">${
+      items.map(({ link, index }) =>
+        `<a class="button tonal" data-favorite="${index}" href="${attr(destination(link))}" title="${
+          attr(link.title)
+        }" rel="noopener noreferrer" target="${
+          document.documentElement.dataset.newTab === 'true' ? '_blank' : '_self'
+        }"><span aria-hidden="true">${mark}</span><span>${html(link.title)}</span></a>`
+      ).join('')
+    }</nav>`;
+  }
+  return row(pinned, 'Favorites', '★', personal.favoriteStyle === 'grid' ? 'grid' : 'strip') +
+    row(recent, 'Recently opened', '↶', 'strip');
 }
 
 export function renderBookmarks(focus) {
@@ -165,6 +219,15 @@ export function renderBookmarks(focus) {
   const links = state.links;
   const groups = [...new Set(links.map((l) => l.group).filter(Boolean))].sort();
   const filters = [['', 'All'], ['pinned', 'Pinned'], ...groups.map((g) => ['g:' + g, g])];
+  if (resume && personal.resume) {
+    try {
+      const previous = JSON.parse(localStorage.getItem(positionKey));
+      const name = groups.find((g) => deviceKey({ url: 'group', title: g }) === previous?.current);
+      filter = previous?.current === 'pinned' && links.some(favorite) ? 'pinned' : name ? 'g:' + name : '';
+      if (Number.isInteger(previous?.page) && (!previous.current || filter)) state.linkPage = previous.page;
+    } catch {}
+  }
+  resume = false;
   if (!filters.some(([k]) => k === filter)) filter = '';
   const entries = visible();
   const sections = personal.sections && !state.editingLinks && !filter && groups.length > 0;
@@ -225,15 +288,14 @@ export function renderBookmarks(focus) {
     editing && links.length
       ? `<div class="edit-options">
       <button type="button" class="button tonal" data-bulk>Select multiple</button>
-      <span class="support">Editing shared order. Select a bookmark to edit or move it.${
-        filter ? '' : ' Drag to reorder.'
-      }</span>
+      <details class="device-settings" data-edit-layout><summary>Shared layout</summary>
+      <span class="support">Select a bookmark to edit or move it. Grid size sets the bookmarks per page. Columns adapt to your screen.</span>
       ${
         list
           ? `<label class="field"><span class="label">Items per page</span><input type="number" class="input" min="1" max="15" value="${count}" name="count" required></label>`
           : selectField('Grid', 'preset', Object.keys(sizes).map((k) => [k, k.replace('x', ' × ')]), preset)
       }
-    </div>`
+    </details></div>`
       : ''
   }
     ${
@@ -251,17 +313,46 @@ export function renderBookmarks(focus) {
       }</div>`
   }
     ${pager(page, pages)}
+    <p id="status-caption" class="support" hidden></p>
     ${
     editing || !links.length ? '<button type="button" data-transfer class="button text">Import and export</button>' : ''
   }`;
   $$('[data-add]', host).forEach((b) => b.onclick = () => editor());
-  for (const group of $$('[data-group]', host)) {
+  const manageButton = $('[data-groups]', host);
+  if (manageButton) manageButton.onclick = () => manageGroups(links, commit, () => renderBookmarks('[data-groups]'));
+  const all = $$('[data-group]', host), fold = $('[data-fold]', host);
+  if (fold) {
+    fold.onclick = () => {
+      const open = !all.some((item) => item.open);
+      for (const item of all) item.open = open;
+    };
+  }
+  const jump = $('[name=groupJump]', host);
+  if (jump) {
+    jump.onchange = () => {
+      if (!jump.value) return;
+      const item = all[Number(jump.value)];
+      jump.value = '';
+      item.open = true;
+      $('summary', item).focus({ preventScroll: true });
+      item.scrollIntoView({ block: 'start' });
+    };
+    for (const back of $$('[data-return-groups]', host)) {
+      back.onclick = () => {
+        jump.focus();
+        jump.scrollIntoView({ block: 'center' });
+      };
+    }
+  }
+  for (const group of all) {
     group.ontoggle = () => {
       if (!group.isConnected) return;
+      fold.textContent = all.some((item) => item.open) ? 'Collapse all' : 'Expand all';
       if (group.open === !collapsed.has(group.dataset.group)) return;
       if (group.open) collapsed.delete(group.dataset.group);
       else collapsed.add(group.dataset.group);
       try {
+        localStorage.setItem('nestiku-known-groups', JSON.stringify([...groups, '']));
         localStorage.setItem(
           'nestiku-folded',
           JSON.stringify([...collapsed].filter((n) => groups.includes(n) || n === '')),
@@ -271,7 +362,14 @@ export function renderBookmarks(focus) {
   }
   if (!editing) {
     for (const card of $$('a[data-index],a[data-favorite]', host)) {
-      bindQuick(card, Number(card.dataset.index ?? card.dataset.favorite), editor, commit, () => renderBookmarks('h2'));
+      const index = Number(card.dataset.index ?? card.dataset.favorite);
+      const quick = bindQuick(card, index, editor, commit, () => renderBookmarks('h2'));
+      if (card.nextElementSibling?.matches('[data-more]')) card.nextElementSibling.onclick = quick;
+      const visit = (e) => {
+        if (!e.defaultPrevented && e.button <= 1) remember(links[index]);
+      };
+      card.addEventListener('click', visit);
+      card.addEventListener('auxclick', visit);
     }
   }
   displayStatus();
@@ -288,6 +386,7 @@ export function renderBookmarks(focus) {
   }
   const go = (n) => {
     state.linkPage = n;
+    savePosition();
     renderBookmarks('h2');
   };
   if (!editing) bindPaging($('.links-grid', host), page, pages, go);
@@ -307,6 +406,7 @@ export function renderBookmarks(focus) {
     pins.onclick = () => {
       filter = filter === 'pinned' ? '' : 'pinned';
       state.linkPage = 0;
+      savePosition();
       renderBookmarks('[data-pins]');
     };
   }
@@ -315,6 +415,7 @@ export function renderBookmarks(focus) {
     pick.onchange = () => {
       filter = pick.value;
       state.linkPage = 0;
+      savePosition();
       renderBookmarks('[name=filter]');
     };
   }
@@ -381,7 +482,9 @@ async function changeLayout(patch, focus) {
   const first = state.linkPage * layout(state.settings.display).count;
   pending = host.inert = true;
   try {
-    await savePreferences({ ...state.settings, display: { ...state.settings.display, ...patch } });
+    if (!state.editingLinks && patch.linkView && ['list', 'grid'].includes(personal.localView)) {
+      savePersonal({ localView: patch.linkView });
+    } else await savePreferences({ ...state.settings, display: { ...state.settings.display, ...patch } });
     state.linkPage = Math.floor(first / layout(state.settings.display).count);
     host.inert = false;
     renderBookmarks(focus);
@@ -404,7 +507,7 @@ function sameLinks(actual, expected) {
 async function commit(links, index, message, restoring = false, original = index, edited = false) {
   if (pending) return;
   const host = $('#bookmarks');
-  const form = $('#bookmark-form, #bookmark-transfer, #bulk, #quick');
+  const form = $('#bookmark-form, #bookmark-transfer, #bulk, #quick, #groups-manager');
   pending = host.inert = true;
   if (form) form.inert = true;
   try {
@@ -426,14 +529,14 @@ async function commit(links, index, message, restoring = false, original = index
     const updated = result.links[index];
     if (
       previous && updated && deviceKey(previous) !== deviceKey(updated) &&
-      Object.hasOwn(personal.pins, deviceKey(previous)) &&
       state.links.filter((x) => deviceKey(x) === deviceKey(previous)).length === 1 &&
       result.links.filter((x) => deviceKey(x) === deviceKey(updated)).length === 1
     ) {
       try {
-        localPin(updated, favorite(previous));
+        copyOptions(previous, updated);
+        if (Object.hasOwn(personal.pins, deviceKey(previous))) localPin(updated, favorite(previous));
       } catch {
-        toast('Saved, but device favorites could not be updated.', 'error');
+        toast('Saved, but device options could not be updated.', 'error');
       }
     }
     undo = restoring ? null : { links: state.links, index: original, message, filter, revision: result.revision };
@@ -491,6 +594,9 @@ function editor(index = -1) {
       <div class="form-row">${field('Group', 'group', 'text', 'off', false, link.group)}
         ${field('Shortcut', 'shortcut', 'text', 'off', false, link.shortcut)}</div>
       <datalist id="groups">${groups.map((g) => `<option value="${attr(g)}"></option>`).join('')}</datalist>
+      <details class="device-settings editor-advanced" ${
+      personal.shortEditor ? '' : 'open'
+    }><summary>Icon, color &amp; position</summary><div class="form">
       <div class="favicon-line">${field('Icon or image path', 'icon', 'text', 'off', false, link.icon)}
         <button type="button" class="button tonal" data-fetch>Find icon</button></div>
       <div class="symbols" role="group" aria-label="Local icon">
@@ -513,6 +619,7 @@ function editor(index = -1) {
       <label class="field"><span class="label">Position in all bookmarks</span><input class="input" type="number" name="position" min="1" max="${
       links.length + Number(isNew)
     }" value="${target + 1}" required></label>
+      </div></details>
       ${isNew ? '' : '<button type="button" class="button text remove" data-delete>Delete bookmark</button>'}
     </div>
       <div class="actions">
@@ -533,6 +640,10 @@ function editor(index = -1) {
   form.closest('.psu-backdrop').addEventListener('sheetclose', () => window.removeEventListener('beforeunload', warn), {
     once: true,
   });
+  form.addEventListener('invalid', (e) => {
+    const panel = e.target.closest('details');
+    if (panel) panel.open = true;
+  }, true);
   fields.group.setAttribute('list', 'groups');
   fields.url.enterKeyHint = 'next';
   fields.url.addEventListener('keydown', (event) => {

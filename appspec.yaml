@@ -21,7 +21,8 @@
         "Weather updates are independent of bookmark navigation. Disabled weather makes no forecast requests.",
         "Preview individual import rows, resolve shortcut conflicts by explicitly omitting the shortcut, and apply bulk bookmark changes with undo.",
         "Submit built-in and device-specific search shortcuts only on request. Include dashboard data in the initial response only for an authenticated request that asks for it.",
-        "Save only explicit bulk actions, preserve selected import order and prevent stale undo across refreshes."
+        "Save only explicit bulk actions, preserve selected import order and prevent stale undo across refreshes.",
+        "Allow exact-title and local-only search, alternate browser addresses and per-browser monitor names. Notify a second tab of newer revisions without replacing an open form."
       ],
       "security_critical": false
     },
@@ -50,7 +51,9 @@
         "Both keyboard and pointer users can edit bookmarks, select local suggestions and restore focus after a dialog. Preserve the active theme when saving unrelated settings.",
         "Allow device-specific favorites, sort order, tile size, section order, collapsible groups and a local-only photo. Provide quick actions on long press and by keyboard.",
         "Retain the bookmark editor draft after a failed save and offer local service icons and reuse of cached bookmark icons.",
-        "Protect dirty forms during navigation and retain device choices across tabs. Weather errors offer a separate retry control."
+        "Protect dirty forms during navigation and retain device choices across tabs. Weather errors offer a separate retry control.",
+        "Offer device-specific presets, preview, section ordering, local view and colors, an optional compact editor and a search jump. Export only allowlisted layout values.",
+        "Support optional recent links, device icons, group order, merging and accessible direct actions on narrow screens."
       ],
       "security_critical": false
     },
@@ -65,7 +68,8 @@
         "Detect stale writes from clients supplying revisions and preserve existing JSON data across restart.",
         "Retain up to ten prior versions each for bookmark and dashboard settings writes and require a current revision and authenticated, CSRF-protected requests for restore.",
         "Keep service status off by default. Support a fixed deployment-configured status page with cached readings and a separate display preference.",
-        "Readiness never creates data files. History eviction follows successful writes and interrupted changes reconcile on restart."
+        "Readiness never creates data files. History eviction follows successful writes and interrupted changes reconcile on restart.",
+        "Preview past bookmark lists with authenticated access and allow additive recovery without changing current addresses or overwriting existing shortcuts."
       ],
       "security_critical": true
     },

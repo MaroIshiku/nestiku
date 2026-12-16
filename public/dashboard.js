@@ -1,10 +1,11 @@
-import { favorite, shortcutSearch } from './personal.js';
+import { destination, remember } from './navigation.js';
+import { favorite, personal, providers, shortcutSearch } from './personal.js';
 import { icon } from './js/icons.js';
 import { condition, weatherSymbol } from './conditions.js';
 import { $, $$, directUrl, domain, escapeAttr as attr, escapeHTML as html, toast } from './js/dom.js';
 import { state } from './js/state.js';
 
-export function matches(links, input) {
+export function matches(links, input, limit = 5) {
   const q = input.trim().toLowerCase();
   if (!q) return [];
   return links.map((link) => {
@@ -23,7 +24,7 @@ export function matches(links, input) {
       : 5;
     return { link, rank };
   }).filter((x) => x.rank < 5).sort((a, b) => a.rank - b.rank || Number(favorite(b.link)) - Number(favorite(a.link)))
-    .slice(0, 5).map((x) => x.link);
+    .slice(0, limit).map((x) => x.link);
 }
 
 export function exactShortcut(links, q) {
@@ -31,8 +32,10 @@ export function exactShortcut(links, q) {
 }
 
 function openBookmark(link) {
-  if (document.documentElement.dataset.newTab === 'true') window.open(link.url, '_blank', 'noopener,noreferrer');
-  else location.assign(link.url);
+  remember(link);
+  const url = destination(link);
+  if (document.documentElement.dataset.newTab === 'true') window.open(url, '_blank', 'noopener,noreferrer');
+  else location.assign(url);
 }
 
 export function bindSearch() {
@@ -58,13 +61,36 @@ export function bindSearch() {
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
   };
-  function update() {
+  function choose(link) {
+    if (link.more) {
+      update(true);
+      active = 5;
+      highlight();
+      return;
+    }
+    if (!link.provider) return openBookmark(link);
+    input.value = link.title + ' ';
+    input.focus();
     close();
-    results = matches(state.links, input.value);
+  }
+  function update(expand = false) {
+    close();
+    const q = input.value.trim().toLowerCase();
+    const shortcuts = q.startsWith('!') && personal.searchMode !== 'only';
+    results = shortcuts
+      ? [...providers, ...personal.providers].filter(([key]) => ('!' + key).startsWith(q)).map(([key, url]) => ({
+        title: '!' + key,
+        url,
+        provider: true,
+      }))
+      : matches(state.links, input.value, 200);
+    if (!shortcuts && expand !== true && results.length > 5) {
+      results = [...results.slice(0, 5), { more: true, title: 'Show all ' + results.length + ' bookmarks' }];
+    }
     if (!results.length || document.activeElement !== input) return;
     choices.innerHTML = results.map((r, i) =>
       `<li id="result-${i}" role="option" aria-selected="false">
-      <strong>${html(r.title)}</strong><span>${html(domain(r.url))}${
+      <strong>${html(r.title)}</strong><span>${r.more ? '' : html(domain(r.provider ? r.url : destination(r)))}${
         [r.group, r.shortcut].filter(Boolean).map((part) => ' · ' + html(part)).join('')
       }</span></li>`
     ).join('');
@@ -72,7 +98,7 @@ export function bindSearch() {
     input.setAttribute('aria-expanded', 'true');
     $$('li', choices).forEach((option, i) => {
       option.onpointerdown = (e) => e.preventDefault();
-      option.onclick = () => openBookmark(results[i]);
+      option.onclick = () => choose(results[i]);
     });
   }
   input.oninput = update;
@@ -90,6 +116,9 @@ export function bindSearch() {
     if (choices.hidden) return;
     e.preventDefault();
     active = e.key === 'ArrowDown' ? (active + 1) % results.length : active <= 0 ? results.length - 1 : active - 1;
+    highlight();
+  };
+  function highlight() {
     input.setAttribute('aria-activedescendant', 'result-' + active);
     const option = choices.children[active];
     if (option.offsetTop < choices.scrollTop) choices.scrollTop = option.offsetTop;
@@ -97,20 +126,29 @@ export function bindSearch() {
       choices.scrollTop = option.offsetTop + option.offsetHeight - choices.clientHeight;
     }
     $$('li', choices).forEach((o, i) => o.setAttribute('aria-selected', String(i === active)));
-  };
+  }
   $('#search-form').onsubmit = (e) => {
     e.preventDefault();
-    if (active >= 0) return openBookmark(results[active]);
+    if (active >= 0) return choose(results[active]);
     const q = input.value.trim();
     if (!q) return;
+    const alias = exactShortcut(state.links, q);
+    if (alias) return openBookmark(alias);
+    if (['first', 'only'].includes(personal.searchMode)) {
+      const matches = state.links.filter((l) => l.title.toLowerCase() === q.toLowerCase());
+      if (matches.length === 1) return openBookmark(matches[0]);
+      if (matches.length > 1 || personal.searchMode === 'only') {
+        input.focus();
+        update();
+        return toast(results.length ? 'Select a matching bookmark.' : 'No local bookmark found.');
+      }
+    }
     try {
       const search = shortcutSearch(q);
       if (search) return location.assign(search);
     } catch (error) {
       return toast(error.message, 'error');
     }
-    const alias = exactShortcut(state.links, q);
-    if (alias) return openBookmark(alias);
     const direct = directUrl(q);
     if (direct) return location.assign(direct);
     if (/^[a-z][\w+.-]*:\/\/|^localhost[:/]|^\[.*\]|^[\w-]+:\d+/i.test(q)) {
@@ -190,9 +228,19 @@ export function startDashboard() {
       : p.hour < 22
       ? 'Good evening'
       : 'Good night';
-    time.textContent = p.hour + ':' + p.minute;
+    time.textContent = personal.clockFormat === '12'
+      ? (Number(p.hour) % 12 || 12) + ':' + p.minute + (p.hour < 12 ? ' am' : ' pm')
+      : p.hour + ':' + p.minute;
     $('#greeting').textContent = name ? greeting + ', ' + name : greeting;
-    $('#date').textContent = `${p.weekday}, ${p.day}.${p.month}.${p.year}`;
+    const style = personal.dateStyle === 'short' ? 'short' : 'long';
+    $('#date').textContent = personal.dateStyle === 'numeric'
+      ? `${p.weekday}, ${p.day}.${p.month}.${p.year}`
+      : new Intl.DateTimeFormat('en-GB', {
+        weekday: style,
+        day: 'numeric',
+        month: style,
+        timeZone: fmt.resolvedOptions().timeZone,
+      }).format(new Date());
     clock = setTimeout(tick, 60000 - Date.now() % 60000);
   }
   const host = $('#weather');
@@ -205,13 +253,15 @@ export function startDashboard() {
   let inFlight = false;
   async function refresh(force = false) {
     if (
-      !weather.enabled || document.documentElement.classList.contains('minimal') || !host?.isConnected ||
+      !weather.enabled || !personal.showWeather || document.documentElement.classList.contains('minimal') ||
+      !host?.isConnected ||
       document.hidden || inFlight
     ) return;
     clearTimeout(interval);
     const remaining = (lastWeather?.at || 0) + ttl - Date.now();
     const label = place.name || 'Local weather';
     const show = () => {
+      if ($('#retry-weather')) $('#retry-weather').hidden = true;
       const { shape, label: description } = condition(lastWeather.code, lastWeather.day);
       host.innerHTML = `${weatherSymbol(shape)}<span class="reading">${lastWeather.temp}${
         weather.unit === 'fahrenheit' ? ' °F' : ' °C'
@@ -274,9 +324,20 @@ export function startDashboard() {
 function bindOutlook(outlook, place, weather, signal) {
   const body = $('div', outlook);
   let busy = false;
-  let loaded = 0;
-  outlook.ontoggle = async () => {
-    if (!outlook.open || busy || Date.now() - loaded < 15 * 60000) return;
+  let loaded = 0, timer;
+  const schedule = () => {
+    clearTimeout(timer);
+    if (outlook.open && !signal.aborted && !document.hidden) {
+      timer = setTimeout(refreshForecast, Math.max(1000, loaded + 15 * 60000 - Date.now()));
+    }
+  };
+  async function refreshForecast() {
+    clearTimeout(timer);
+    if (!outlook.open || busy || document.hidden || signal.aborted || outlook.hidden) return;
+    if (Date.now() - loaded < 15 * 60000) {
+      schedule();
+      return;
+    }
     busy = true;
     body.textContent = 'Loading forecast…';
     const query = new URLSearchParams({
@@ -309,10 +370,15 @@ function bindOutlook(outlook, place, weather, signal) {
       if (signal.aborted) return;
       body.replaceChildren(...rows);
       loaded = Date.now();
+      schedule();
     } catch {
-      body.textContent = 'Forecast unavailable. Reopen to retry.';
+      if (!signal.aborted) body.textContent = 'Forecast unavailable. Reopen to retry.';
     } finally {
       busy = false;
     }
-  };
+  }
+  outlook.ontoggle = refreshForecast;
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  document.addEventListener('visibilitychange', refreshForecast, { signal });
+  if (outlook.open) refreshForecast();
 }
