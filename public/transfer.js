@@ -138,6 +138,9 @@ export function transfer(commit) {
       }
         <div class="actions"><button type="button" class="button tonal" data-none>Clear selection</button>
         <button type="button" class="button text" data-safe>Select new</button><button type="button" class="button text" data-fit>Fill remaining spaces</button></div>
+        <label class="field"><span class="label">Filter by title, address or group</span><input type="search" class="input" data-import-query></label>
+        <label class="device-option">Only original shortcut conflicts<input type="checkbox" data-clashes></label>
+        <p data-match-count class="support"></p>
         <div class="pick-list" data-rows></div>
         <div class="pager" ${
         rows.length <= 50 ? 'hidden' : ''
@@ -166,8 +169,20 @@ export function transfer(commit) {
             : '');
       };
       const draw = () => {
-        results.innerHTML = rows.slice(page * 50, page * 50 + 50).map(({ link: l }, n) => {
-          const i = page * 50 + n;
+        const q = $('[data-import-query]', scope).value.toLowerCase().trim();
+        const conflictsOnly = $('[data-clashes]', scope).checked;
+        const matching = rows.flatMap(({ link, clash }, i) =>
+          (!conflictsOnly || clash) &&
+            (!q || [link.title, link.url, link.group].some((v) => v?.toLowerCase().includes(q)))
+            ? [i]
+            : []
+        );
+        const hidden = selected.size - matching.filter((i) => selected.has(i)).length;
+        $('[data-match-count]', scope).textContent = matching.length + ' matches · ' + hidden +
+          ' selected outside filter. Selection buttons apply to the entire file.';
+        $('.pager', scope).hidden = matching.length <= 50;
+        results.innerHTML = matching.slice(page * 50, page * 50 + 50).map((i) => {
+          const l = rows[i].link;
           return `<label class="device-option"><span>${escapeHTML(l.title)}<span class="support">${
             escapeHTML(domain(l.url))
           }
@@ -184,10 +199,16 @@ export function transfer(commit) {
         }
         results.scrollTop = 0;
         $('[data-prev]', scope).disabled = page === 0;
-        $('[data-next]', scope).disabled = (page + 1) * 50 >= rows.length;
-        $('[data-page-number]', scope).textContent = (page + 1) + ' / ' + Math.ceil(rows.length / 50);
+        $('[data-next]', scope).disabled = (page + 1) * 50 >= matching.length;
+        $('[data-page-number]', scope).textContent = (page + 1) + ' / ' + Math.ceil(matching.length / 50);
         update();
       };
+      const filter = () => {
+        page = 0;
+        draw();
+      };
+      $('[data-import-query]', scope).oninput = filter;
+      $('[data-clashes]', scope).onchange = filter;
       $('[data-prev]', scope).onclick = () => {
         page--;
         draw();

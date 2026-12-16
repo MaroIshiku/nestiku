@@ -193,8 +193,15 @@ app.get(
     const session = await getSession(req);
     const authenticated = !!session && session.user === auth.username && hasAdmin(auth);
     const setup = await getSetupState(auth);
+    const revisions = authenticated && req.query.revisions === '1'
+      ? {
+        linksRevision: revision((await linksStore.read()).links || []),
+        settingsRevision: revision(settings),
+      }
+      : {};
     res.json({
       app: APP,
+      ...revisions,
       setup,
       authenticated,
       ...(authenticated && req.query.dashboard === '1' ? dashboardData(settings, await linksStore.read()) : {}),
@@ -404,6 +411,15 @@ function updateDocument(endpoint, queue, store, isLinks) {
     if (key !== pending.after) throw new Error('History and data disagree');
     return [pending.entry, ...versions.slice(0, 9)];
   }
+  async function prepareSnapshot(current, value, versions, snapshot) {
+    const entry = { id: crypto.randomUUID(), at: Date.now(), value: snapshot };
+    await history.write({ versions, pending: { entry, before: revision(current), after: revision(value) } });
+    // A failed compaction leaves a recoverable journal next to the committed document.
+    return () =>
+      history.write({ versions: [entry, ...versions.slice(0, 9)] }).catch(() =>
+        console.warn('History compaction deferred for ' + endpoint)
+      );
+  }
   recoverHistories.push(async () => {
     try {
       const historyDoc = await history.read('optional');
@@ -430,6 +446,15 @@ function updateDocument(endpoint, queue, store, isLinks) {
           versions = await versionsFor();
         } catch {
           return unavailable(req, res);
+        }
+        if (isLinks && Object.hasOwn(req.query, 'version')) {
+          const saved = versions.find((v) => v.id === req.query.version);
+          if (!saved) return sendError(req, res, 404, 'VERSION_MISSING', 'This version is no longer available.');
+          try {
+            return res.json({ links: validateLinks(saved.value) });
+          } catch {
+            return unavailable(req, res);
+          }
         }
         res.json({
           versions: versions.map(({ id, at, value }) => ({
@@ -501,10 +526,10 @@ function updateDocument(endpoint, queue, store, isLinks) {
               fs.constants.COPYFILE_EXCL,
             );
           }
-          const entry = { id: crypto.randomUUID(), at: Date.now(), value: snapshot };
+          let compact;
           try {
             if (snapshot) {
-              await history.write({ versions, pending: { entry, before: revision(current), after: revision(value) } });
+              compact = await prepareSnapshot(current, value, versions, snapshot);
             }
             await store.write(isLinks ? { links: value } : value);
           } catch {
@@ -516,12 +541,7 @@ function updateDocument(endpoint, queue, store, isLinks) {
               'Save failed. Your previous version is unchanged. Check available storage and try again.',
             );
           }
-          // If cleanup fails, versionsFor resolves the journal from the main file on the next read.
-          if (snapshot) {
-            await history.write({ versions: [entry, ...versions.slice(0, 9)] }).catch(() =>
-              console.warn('History compaction deferred for ' + endpoint)
-            );
-          }
+          await compact?.();
         }
         res.json({
           ok: true,
@@ -532,8 +552,9 @@ function updateDocument(endpoint, queue, store, isLinks) {
       })
     ),
   );
+  return async (current, value) => prepareSnapshot(current, value, await versionsFor(current), sanitize(current));
 }
-updateDocument('settings', accountChange, settingsStore, false);
+const prepareSettingsSnapshot = updateDocument('settings', accountChange, settingsStore, false);
 updateDocument('links', linkChange, linksStore, true);
 
 app.get(
@@ -609,6 +630,21 @@ app.put(
         if (!changed) return sendError(req, res, 400, 'NO_CHANGE', 'No change was detected.');
         const previous = await settingsStore.read();
         const followName = previousName !== auth.displayName && previous.name === previousName;
+        const updatedSettings = followName ? { ...previous, name: auth.displayName } : null;
+        let compact;
+        if (followName) {
+          try {
+            compact = await prepareSettingsSnapshot(previous, updatedSettings);
+          } catch {
+            return sendError(
+              req,
+              res,
+              503,
+              'HISTORY_UNAVAILABLE',
+              'Settings history unavailable. Check storage before changing your name.',
+            );
+          }
+        }
         const invalidate = wantsPasswordChange || previousUsername !== auth.username;
         // Revoke first. A failed session write must never leave older sessions valid after a credential change.
         if (invalidate) {
@@ -620,13 +656,14 @@ app.put(
             });
           });
         }
-        if (followName) await settingsStore.write({ ...previous, name: auth.displayName });
+        if (followName) await settingsStore.write(updatedSettings);
         try {
           await authStore.write(auth);
         } catch (error) {
           if (followName) await settingsStore.write(previous);
           throw error;
         }
+        await compact?.();
         const session = await setSessionCookie(req, res, auth.username, invalidate ? previousUsername : null);
         await audit(
           req,

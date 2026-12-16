@@ -38,5 +38,8 @@ export async function api(url, options = {}) {
   }
   if (typeof data.csrfToken === 'string') csrfToken = data.csrfToken;
   if (url === '/api/logout') csrfToken = '';
+  if (method === 'PUT' && ['/api/admin/links','/api/admin/settings','/api/admin/credentials'].includes(url)) {
+    window.dispatchEvent(new Event('dashboardchange'));
+  }
   return data;
 }

@@ -1,3 +1,4 @@
+import { stopFloating } from './studio.js';
 import { paintDevice, personal, personalize, readPersonal } from './personal.js';
 import { recovery, startStatus, stopStatus } from './recovery.js';
 import { applyDeviceOptions, bindDeviceOptions, deviceControls, preferences } from './preferences.js';
@@ -16,14 +17,43 @@ const LAST_LOGIN_KEY = 'nestiku-last-login';
 initTheme();
 applyDeviceOptions(preferences());
 document.documentElement.classList.toggle('compact', preference('nestiku-compact') === 'true');
-document.addEventListener('visibilitychange', async () => {
+// Notify siblings without putting account or bookmark content in the message.
+let updates;
+try {
+  updates = new BroadcastChannel('nestiku-dashboard');
+  updates.onmessage = checkRevisions;
+} catch {}
+window.addEventListener('dashboardchange', () => updates?.postMessage('changed'));
+document.addEventListener('visibilitychange', checkRevisions);
+async function checkRevisions() {
   if (document.hidden || !state.authenticated) return;
+  const links = state.linksRevision, settings = state.settingsRevision;
   try {
-    const status = await api('/api/bootstrap');
-    if (!status.authenticated && state.authenticated) window.dispatchEvent(new Event('sessionexpired'));
+    const status = await api('/api/bootstrap?revisions=1');
+    if (!status.authenticated && state.authenticated) return window.dispatchEvent(new Event('sessionexpired'));
+    const banner = $('#dashboard-update');
+    if (!banner || links !== state.linksRevision || settings !== state.settingsRevision) return;
+    const changed = Boolean(
+      status.linksRevision && links && status.linksRevision !== links ||
+        status.settingsRevision && settings && status.settingsRevision !== settings,
+    );
+    banner.hidden = !changed;
+    if (changed) {
+      $('button', banner).onclick = () => {
+        if ($('.psu-sheet') || $('#bookmarks')?.inert || !mayLeaveAdmin()) return;
+        location.reload();
+      };
+    }
   } catch {
     // Network failures are not sign-outs. Authenticated writes still require a valid session.
   }
+}
+window.addEventListener('recentchange', () => {
+  const host = $('#bookmarks');
+  if (!host || host.inert || state.editingLinks || $('.psu-sheet')) return;
+  const active = document.activeElement;
+  const focus = active?.closest('a[data-index]')?.dataset.index;
+  renderBookmarks(focus !== undefined ? '[data-index="' + focus + '"]' : undefined);
 });
 let activeHash = location.hash;
 function dirtyAdmin() {
@@ -53,18 +83,23 @@ window.addEventListener('hashchange', () => {
 });
 window.addEventListener('storage', (event) => {
   if (!state.authenticated || !event.key?.startsWith('nestiku-') || event.key === 'nestiku-last-login') return;
+  if (event.key === 'nestiku-last-view') return;
+  const before = { ...personal };
   readPersonal();
+  if (state.settings && (before.localTheme !== personal.localTheme || before.localMode !== personal.localMode)) {
+    paintColors();
+  }
   applyDeviceOptions(preferences());
   document.documentElement.classList.toggle('compact', preference('nestiku-compact') === 'true');
   if (!$('#bookmarks') || $('.psu-sheet')) return;
   const changed = document.documentElement.classList.contains('minimal') !== personal.minimal;
   paintDevice();
   renderBookmarks();
-  if (changed) {
+  if (changed || ['clockFormat', 'dateStyle', 'showWeather'].some((k) => before[k] !== personal[k])) {
     stopDashboard();
     startDashboard();
   }
-  if (event.key === 'nestiku-personal-v1') startStatus(personal.status);
+  if (before.status !== personal.status) startStatus(personal.status);
 });
 window.addEventListener('sessionexpired', () => {
   signedOut();
@@ -73,7 +108,8 @@ window.addEventListener('sessionexpired', () => {
 window.addEventListener('keydown', (event) => {
   if (
     event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing &&
-    !event.target.closest('input,textarea,select,[contenteditable]') && !$('.psu-sheet') && $('#search-input')
+    !event.target.closest('input,textarea,select,[contenteditable]') && !$('.psu-sheet') &&
+    $('#search-input')?.getClientRects().length
   ) {
     event.preventDefault();
     $('#search-input').focus();
@@ -134,7 +170,14 @@ async function loadAppData(initial) {
     statusAvailable: data.statusAvailable,
     searchEngines: data.searchEngines || {},
   });
-  applyTheme(settings.display.theme, settings.display.mode);
+  paintColors();
+}
+function paintColors() {
+  const { theme, mode } = state.settings.display;
+  applyTheme(
+    state.themes.includes(personal.localTheme) ? personal.localTheme : theme,
+    state.modes.includes(personal.localMode) ? personal.localMode : mode,
+  );
 }
 
 function shell(content, actions = '') {
@@ -150,7 +193,7 @@ function shell(content, actions = '') {
         ${actions}
       </div>
     </header>
-    <main class="main">${content}</main>
+    <main class="main"><div id="dashboard-update" role="status" class="undo" hidden><span>Newer dashboard available.</span><button type="button" class="button tonal">Reload</button></div>${content}</main>
   `;
 }
 
@@ -299,6 +342,8 @@ function renderStart() {
 }
 
 function renderAdmin() {
+  stopFloating();
+  document.documentElement.classList.remove('slim');
   stopStatus();
   closeSheet();
   stopDashboard();
@@ -549,6 +594,9 @@ function bindGlobalActions() {
 function bindAppearanceControls() {
   const panel = $('[data-menu-panel="appearance"]');
   bindDeviceOptions(panel);
+  panel.addEventListener('change', (e) => {
+    if (e.target.matches('[data-pref=clock],[data-pref=greeting]')) paintDevice();
+  });
   const density = $('[data-compact]', panel);
   density.onchange = () => {
     document.documentElement.classList.toggle('compact', density.checked);
@@ -564,7 +612,7 @@ function bindAppearanceControls() {
       panel.setAttribute('aria-busy', 'true');
       try {
         await savePreferences({ ...state.settings, display: { ...display, theme, mode } });
-        applyTheme(theme, mode);
+        paintColors();
         controls.forEach((b) => {
           const chosen = b.dataset.themeChoice === theme || b.dataset.modeChoice === mode;
           b.setAttribute('aria-pressed', String(chosen));
@@ -649,17 +697,18 @@ function openProfileSheet() {
     navigate('admin');
   });
   $('[data-personal]').onclick = () =>
-    personalize(openProfileSheet, () => {
+    personalize(openProfileSheet, (patch) => {
+      if ('localTheme' in patch || 'localMode' in patch) paintColors();
       const changed = document.documentElement.classList.contains('minimal') !== personal.minimal;
       paintDevice();
-      if (changed && $('#bookmarks')) {
+      if ((changed || ['clockFormat', 'dateStyle', 'showWeather'].some((k) => k in patch)) && $('#bookmarks')) {
         stopDashboard();
         startDashboard();
       }
       if ($('#bookmarks')) {
         state.linkPage = 0;
         renderBookmarks();
-        startStatus(personal.status);
+        if ('status' in patch) startStatus(personal.status);
       }
     });
   $('[data-recovery]').onclick = () => recovery(openProfileSheet);
@@ -697,6 +746,11 @@ function bindProfileAccordion() {
 
 function appearanceSheetBody() {
   return `
+    <p class="support">Shared colors for all devices.${
+    personal.localTheme !== 'shared' || personal.localMode !== 'shared'
+      ? ' This browser has overrides in Start page → Layout &amp; preview.'
+      : ''
+  }</p>
     <div class="theme-grid" data-theme-picker>
       ${
     state.themes.map((theme) =>
@@ -775,6 +829,8 @@ function handleHashRoute() {
 }
 
 function signedOut() {
+  stopFloating();
+  document.documentElement.classList.remove('slim');
   resetApi();
   stopStatus();
   document.documentElement.classList.remove('minimal');

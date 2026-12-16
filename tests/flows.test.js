@@ -99,6 +99,12 @@ test('existing Compose environment, account updates, devices and bookmark confli
   assert.equal((await call('admin/links/history')).status, 401);
   assert.equal((await call('bootstrap?dashboard=1')).data.links, undefined);
   assert.equal((await get('bootstrap')).data.links, undefined);
+  assert.equal((await call('bootstrap?revisions=1')).data.linksRevision, undefined);
+  const known = (await get('bootstrap?revisions=1')).data;
+  assert.equal(known.links, undefined);
+  assert.equal(known.settings, undefined);
+  assert.equal(known.linksRevision, before.linksRevision);
+  assert.equal(known.settingsRevision, before.settingsRevision);
   assert.deepEqual((await get('bootstrap?dashboard=1')).data.links, before.links);
   assert.equal((await get('admin/status')).status, 404);
   const oldFetch = global.fetch;
@@ -220,6 +226,11 @@ test('existing Compose environment, account updates, devices and bookmark confli
   const versions = (await get('admin/links/history', renamed)).data.versions;
   assert.equal(versions.length, 10);
   assert.deepEqual(Object.keys(versions[0]).sort(), ['at', 'id', 'summary']);
+  const inspect = 'admin/links/history?version=' + versions[0].id;
+  assert.equal((await call(inspect)).status, 401);
+  assert.equal((await get('admin/links/history?version=gone', renamed)).status, 404);
+  assert.deepEqual((await get(inspect, renamed)).data, { links: [{ ...legacy, title: 'Version 10' }] });
+  assert.equal((await currentDashboard()).links[0].title, 'Version 11');
   const restore = { restore: versions[0].id, revision: (await currentDashboard()).linksRevision };
   assert.equal((await call('admin/links', { method: 'PUT', cookie: renamed.cookie, body: restore })).status, 403);
   assert.equal((await put('links', { restore: restore.restore }, renamed)).status, 409);

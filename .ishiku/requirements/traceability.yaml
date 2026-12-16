@@ -11,6 +11,9 @@
         "public/app.js",
         "public/organize.js",
         "public/personal.js",
+        "public/studio.js",
+        "public/navigation.js",
+        "public/groups.js",
         "public/recovery.js",
         "public/js/api.js"
       ],
@@ -88,6 +91,9 @@
         "public/js/icons.js",
         "public/organize.js",
         "public/personal.js",
+        "public/studio.js",
+        "public/navigation.js",
+        "public/groups.js",
         "public/recovery.js",
         "public/js/api.js"
       ],

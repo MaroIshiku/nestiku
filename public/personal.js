@@ -4,8 +4,11 @@ import { closeSheet, openSheet, sheetHeader } from './js/sheets.js';
 import { feedback } from './actions.js';
 import { state } from './js/state.js';
 
+import { arrange, bindPreview, previewSettings, studioDefaults } from './studio.js';
+
 const key = 'nestiku-personal-v1';
 const defaults = {
+  ...studioDefaults,
   shelf: false,
   sections: false,
   minimal: false,
@@ -89,13 +92,8 @@ export function paintDevice() {
   root.dataset.background = personal.background;
   root.classList.toggle('minimal', personal.minimal);
   const dashboard = $('.dashboard');
-  const hero = $('.hero');
-  if (!dashboard || !hero) return;
-  if (personal.order === 'links') dashboard.append(hero);
-  else dashboard.prepend(hero);
-  const summary = $('.summary-row', hero);
-  if (personal.order === 'search') hero.append(summary);
-  else hero.prepend(summary);
+  if (!dashboard) return;
+  arrange(root, personal);
   const photo = personal.background === 'photo' && preference('nestiku-wallpaper');
   if (photo && /^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/.test(photo)) {
     dashboard.style.setProperty('--photo', 'url("' + photo + '")');
@@ -160,7 +158,13 @@ export function personalize(back, refresh) {
     `${sheetHeader('Start page', { back: true })}
     <div id="personal" class="form">
     <p class="card-text">Changes apply only to this browser. Anyone using it can access stored preferences and photos.</p>
-    ${choice('order', 'Show first', [['today', 'Clock and weather'], ['search', 'Search'], ['links', 'Bookmarks']])}
+    ${previewSettings(personal, choice, toggle)}
+    ${
+      choice('order', 'Show first', [['today', 'Clock and weather'], ['search', 'Search'], ['links', 'Bookmarks'], [
+        'custom',
+        'Custom order',
+      ]])
+    }
     ${
       choice('sort', 'Bookmark order', [['shared', 'Shared order'], ['title', 'Title A–Z'], [
         'pins',
@@ -181,6 +185,8 @@ export function personalize(back, refresh) {
       ]])
     }
     <div data-photo class="form">
+    ${choice('dim', 'Shade', [['0', 'None'], ['0.2', 'Light'], ['0.45', 'Medium'], ['0.65', 'Strong']])}
+    ${choice('focal', 'Photo focus', [['top', 'Top'], ['center', 'Center'], ['bottom', 'Bottom']])}
     <label class="field"><span class="label">Photo · up to 6 MB</span><input class="input" type="file" accept="image/png,image/jpeg,image/webp"></label>
     <button class="button tonal" type="button" data-clear>Remove photo</button></div>
     <details class="device-settings"><summary>Search shortcuts</summary>
@@ -190,6 +196,13 @@ export function personalize(back, refresh) {
       ${field('Shortcut without !', 'alias', 'text', 'off', true, '', 'books')}
       ${field('Search address with {q}', 'template', 'text', 'off', true, '', 'https://example.org/search?q={q}')}
       <button class="button tonal">Add shortcut</button></form></details>
+    <details class="device-settings"><summary>Layout backup &amp; reset</summary><div class="form">
+      <p class="support">Only the layout, card options and color overrides from Start page are included. Photos, addresses, favorites and searches stay private.</p>
+      <button type="button" class="button tonal" data-save-layout>Export layout</button>
+      <label class="field"><span class="label">Import a Nestiku layout file</span><input type="file" accept=".json" data-load-layout class="input"></label>
+      <button type="button" class="button text" data-default-layout>Reset layout and colors</button>
+      <button type="button" class="button text" data-clear-targets>Clear local addresses, icons and monitor names</button>
+    </div></details>
     <button type="button" class="button text" data-reset>Reset device favorites</button>
     <button type="button" class="button filled" data-done>Done</button></div>`,
     { onBack: back },
@@ -199,9 +212,10 @@ export function personalize(back, refresh) {
     try {
       const choosingPhoto = $('[name=background]', scope).value === 'photo' && patch.background === undefined;
       savePersonal(patch);
+      if (patch.resume === false) localStorage.removeItem('nestiku-last-view');
       $('[data-error]', scope)?.remove();
       $('[data-photo]', scope).hidden = !choosingPhoto && personal.background !== 'photo';
-      refresh();
+      refresh(patch);
       return true;
     } catch (error) {
       feedback(scope, new Error('Could not save your device preferences. Check browser storage.'));
@@ -219,7 +233,19 @@ export function personalize(back, refresh) {
       if (!change({ [control.name]: control[field] })) control[field] = personal[control.name];
     };
   }
-  const input = $('input[type=file]', scope);
+  bindPreview(scope, personal, change, defaults);
+  $('[data-clear-targets]', scope).onclick = () => {
+    if (!window.confirm('Delete local addresses, icons and monitor names for all bookmarks in this browser?')) return;
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith('nestiku-target-')) localStorage.removeItem(key);
+      change({ destination: 'default' });
+      $('[name=destination]', scope).value = personal.destination;
+      toast('Local bookmark options cleared.');
+    } catch (error) {
+      feedback(scope, error);
+    }
+  };
+  const input = $('[data-photo] input[type=file]', scope);
   input.onchange = async () => {
     const file = input.files[0];
     if (!file) return;
@@ -247,15 +273,32 @@ export function personalize(back, refresh) {
     if (change({ background: 'soft' })) $('[name=background]', scope).value = 'soft';
   };
   const form = $('#provider-form');
+  let editing;
   function list() {
     $('[data-providers]', scope).innerHTML = personal.providers.map(([name], i) =>
-      `<button type="button" data-remove-provider="${i}" class="button text">Remove !${html(name)}</button>`
+      `<div><button type="button" data-edit-provider="${i}" class="button tonal">Edit !${html(name)}</button>
+        <button type="button" data-remove-provider="${i}" class="button text">Remove !${html(name)}</button></div>`
     ).join('');
+    for (const b of $$('[data-edit-provider]', scope)) {
+      b.onclick = () => {
+        editing = personal.providers[Number(b.dataset.editProvider)];
+        [form.elements.alias.value, form.elements.template.value] = editing;
+        $('button', form).textContent = 'Update shortcut';
+        form.elements.alias.focus();
+      };
+    }
     for (const b of $$('[data-remove-provider]', scope)) {
       b.onclick = () => {
         const name = personal.providers[Number(b.dataset.removeProvider)]?.[0];
         readPersonal();
-        if (change({ providers: personal.providers.filter((pair) => pair[0] !== name) })) list();
+        if (change({ providers: personal.providers.filter((pair) => pair[0] !== name) })) {
+          if (editing?.[0] === name) {
+            editing = undefined;
+            form.reset();
+            $('button', form).textContent = 'Add shortcut';
+          }
+          list();
+        }
       };
     }
   }
@@ -266,10 +309,16 @@ export function personalize(back, refresh) {
     try {
       readPersonal();
       validateProvider(alias, url);
-      if ([...providers, ...personal.providers].some((p) => p[0] === alias)) {
+      if (editing && !personal.providers.some(([name, t]) => name === editing[0] && t === editing[1])) {
+        throw new Error('Shortcut changed in another tab. Reopen Start page.');
+      }
+      const remaining = personal.providers.filter(([key]) => key !== editing?.[0]);
+      if ([...providers, ...remaining].some((p) => p[0] === alias)) {
         throw new Error('Shortcut already in use.');
       }
-      if (change({ providers: [...personal.providers, [alias, url]] })) {
+      if (change({ providers: [...remaining, [alias, url]] })) {
+        editing = undefined;
+        $('button', form).textContent = 'Add shortcut';
         form.reset();
         list();
       }
@@ -278,7 +327,12 @@ export function personalize(back, refresh) {
     }
   };
   $('[data-reset]', scope).onclick = () => {
-    if (change({ pins: {} })) toast('Using shared favorites.');
+    try {
+      localStorage.removeItem('nestiku-favorite-order');
+      if (change({ pins: {} })) toast('Using shared favorites.');
+    } catch (e) {
+      feedback(scope, e);
+    }
   };
   $('[data-done]', scope).onclick = () => closeSheet();
 }
