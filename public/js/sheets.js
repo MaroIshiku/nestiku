@@ -43,7 +43,10 @@ function fitViewport(node) {
           ? head.getBoundingClientRect().bottom : sheet.getBoundingClientRect().top;
         const bottom = footer && getComputedStyle(footer).position === 'sticky'
           ? footer.getBoundingClientRect().top : sheet.getBoundingClientRect().bottom;
-        if (rect.top < top || rect.bottom > bottom) sheet.scrollTop += (rect.top + rect.bottom - top - bottom) / 2;
+        if (rect.top < top || rect.bottom > bottom) {
+          const scroller = field.closest('.editor-fields') || sheet;
+          scroller.scrollTop += (rect.top + rect.bottom - top - bottom) / 2;
+        }
       }
     });
   }

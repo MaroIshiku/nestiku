@@ -232,7 +232,7 @@ function renderStart() {
           </div>
           ${
       state.settings.weather.enabled
-        ? '<details id="outlook"><summary><span id="weather"></span><span class="forecast-label">Next 6 hours</span></summary><div role="status"></div></details>'
+        ? '<details id="outlook"><summary><span id="weather"></span><span class="forecast-label"><span class="forecast-full">Next 6 hours</span><span class="forecast-short">6h</span></span></summary><div role="status"></div></details>'
         : '<span id="weather" hidden></span>'
     }
         </div>

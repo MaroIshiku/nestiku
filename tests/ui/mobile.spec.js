@@ -61,7 +61,12 @@ test('phone dashboard keeps primary actions visible and touch targets usable', a
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
     await fits(page);
+    await shot(page, 'dashboard');
     if (width <= 560) {
+      const layout = await page.evaluate(() => Array.from(document.querySelectorAll(
+        '.topbar,.today,#outlook,#search-form,.bookmarks-head,.bookmark-tools,.links-grid'
+      ), el => [el.id || el.className, el.offsetHeight]));
+      console.log(width, JSON.stringify(layout));
       const small = await page.locator('button, select, input, summary, a[data-index]').evaluateAll(nodes =>
         nodes.filter(n => n.getClientRects().length && (n.offsetWidth < 44 || n.offsetHeight < 44))
           .map(n => [n.outerHTML.slice(0, 100), n.offsetWidth, n.offsetHeight]));
@@ -72,7 +77,6 @@ test('phone dashboard keeps primary actions visible and touch targets usable', a
       await expect(page.locator('[data-index="0"]')).toBeInViewport({ ratio: 1 });
       if (width >= 390) await expect(page.locator('[data-index="5"]')).toBeInViewport({ ratio: 1 });
     }
-    await shot(page, 'dashboard');
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await accessible(page);
@@ -128,9 +132,12 @@ test('sheet actions remain reachable in a short viewport and settings reflow', a
     await page.setViewportSize({ width, height });
     await fits(page);
     await shot(page, 'editor');
+    console.log(width, height, 'Save', await page.locator('#bookmark-form [type=submit]').boundingBox());
     await expect(page.locator('#bookmark-form [type=submit]')).toBeInViewport({ ratio: 1 });
     await expect(page.locator('[data-cancel]')).toBeInViewport({ ratio: 1 });
   }
+  await page.locator('[name=position]').tap();
+  await expect(page.locator('[name=position]')).toBeInViewport({ ratio: 1 });
   await page.locator('[data-cancel]').tap();
   await page.setViewportSize({ width: 320, height: 568 });
   await page.locator('[data-action=profile]').tap();

@@ -139,7 +139,9 @@ export function renderBookmarks(focus) {
       ? entries.length + ' of ' + links.length
       : links.length + (links.length === 1 ? ' bookmark' : ' bookmarks')
   }</p></div>
-      ${links.length ? add : ''}</div>
+      ${links.length ? `<button class="button text" type="button" data-manage aria-pressed="${editing}">${
+        editing ? 'Done' : 'Edit'
+      }</button>${add}` : ''}</div>
     ${
     undo
       ? `<div class="undo"><span role="status">${
@@ -162,9 +164,6 @@ export function renderBookmarks(focus) {
           : ''
       }
       ${hasFilters ? selectField('Filter', 'filter', filters, filter) : ''}
-      <button class="button text" type="button" data-manage aria-pressed="${editing}">${
-        editing ? 'Done' : 'Edit'
-      }</button>
     </div>`
       : ''
   }
@@ -365,6 +364,7 @@ function editor(index = -1) {
   openSheet(
     `${sheetHeader(isNew ? 'Add bookmark' : 'Edit bookmark')}
     <form class="form" id="bookmark-form">
+    <div class="form editor-fields">
       ${field('URL', 'url', 'text', 'off', true, link.url, 'https:// or http://')}
       <div class="support" id="duplicate" role="status"></div>
       ${field('Title', 'title', 'text', 'off', true, link.title)}
@@ -396,6 +396,7 @@ function editor(index = -1) {
       links.length + Number(isNew)
     }" value="${target + 1}" required></label>
       ${isNew ? '' : '<button type="button" class="button text remove" data-delete>Delete bookmark</button>'}
+    </div>
       <div class="actions">
         <button type="submit" class="button filled">Save bookmark</button>
         <button type="button" class="button text" data-cancel>Cancel</button>

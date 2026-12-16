@@ -508,6 +508,7 @@ body:has(.psu-backdrop) { overflow: hidden; }
 #weather .reading { font-weight: var(--type-title-large-weight); font-size: var(--type-title-large-size); }
 .weather-place { font-size: var(--type-body-medium-size); }
 .forecast-label { display: block; color: var(--muted); font-size: var(--type-label-medium-size); }
+.forecast-short { display: none; }
 .forecast-label::after { content: "  ▾"; }
 #outlook[open] .forecast-label::after { content: "  ▴"; }
 #outlook[open] { flex-basis: 100%; }
@@ -573,6 +574,25 @@ body:has(.psu-backdrop) { overflow: hidden; }
 .toggle-row input, .device-option input { width: var(--space-5); height: var(--space-5); accent-color: var(--primary); }
 .links-grid:has(a[data-index]):has(~ .pager) { touch-action: pan-y pinch-zoom; }
 #bookmark-form .remove { justify-self: start; }
+.bookmarks-head > div { margin-right: auto; }
+
+/* The field list scrolls independently so actions never slide behind the keyboard. */
+.nestiku-sheet:has(#bookmark-form), #bookmark-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.nestiku-sheet:has(#bookmark-form) { max-height: min(760px, 100%, calc(100dvh - var(--space-8))); }
+.nestiku-sheet:has(#bookmark-form) .sheet-head, #bookmark-form .actions { flex-shrink: 0; }
+#bookmark-form .editor-fields {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--space-3);
+  padding: var(--space-2);
+  margin-inline: calc(0px - var(--space-2));
+}
+#bookmark-form [data-error] { max-height: 25dvh; overflow-y: auto; }
+
 
 @media (max-width: 839px) {
   .psu-backdrop {
@@ -640,6 +660,8 @@ body:has(.psu-backdrop) { overflow: hidden; }
   #weather .reading { font-size: var(--type-title-medium-size); }
   .weather-place { line-height: var(--type-label-medium-line); font-size: var(--type-label-medium-size); flex: 1 1 88px; }
   .forecast-label { flex: none; }
+  .forecast-label .forecast-full { display: none; }
+  .forecast-label .forecast-short { display: inline; }
   #outlook [role="status"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #outlook [role="status"] > div { padding: var(--space-1); line-height: var(--type-body-medium-line); }
   #outlook [role="status"]:not(:has(div)) { display: block; }
@@ -698,7 +720,7 @@ body:has(.psu-backdrop) { overflow: hidden; }
     padding: 0;
   }
   .bookmark-tools .pin-toggle { font-size: var(--type-title-large-size); }
-  .bookmark-tools [data-manage] { padding-inline: var(--space-2); min-width: var(--touch-target-min); }
+  .bookmarks-head [data-manage] { padding-inline: var(--space-2); min-width: var(--touch-target-min); }
   .bookmark-tools .field { flex: 1 1 104px; }
   .bookmark-tools select { padding-inline: var(--space-2); }
   .links-grid { gap: var(--space-2); }
@@ -750,7 +772,15 @@ body:has(.psu-backdrop) { overflow: hidden; }
   }
 }
 @media (max-width: 379px) {
-  .bookmark-tools .field { order: 3; flex-basis: 100%; }
+  .hero .greeting { font-size: var(--type-body-medium-size); line-height: var(--type-body-medium-line); }
+  .hero .date { font-size: var(--type-label-medium-size); line-height: var(--type-label-medium-line); }
+  .hero .time { font-size: var(--type-headline-medium-size); }
+  .hero #weather { display: grid; grid-template-columns: auto auto minmax(0, 1fr); }
+  .bookmarks-head { gap: var(--space-1); }
+  .bookmarks-head p { font-size: var(--type-label-medium-size); }
+  .bookmark-tools .field { flex-basis: 88px; }
+  .links-grid:not(.list-view) .link-card { padding: var(--space-1); }
+  .links-grid:not(.list-view) .link-icon { width: var(--space-8); height: var(--space-8); }
   .theme-choice { flex-direction: column; justify-content: center; gap: var(--space-1); }
 }
 @media (max-height: 480px) {
