@@ -39,9 +39,21 @@ async function personal(p) {
   await p.click('[data-personal]');
 }
 test('search in bulk selection never submits changes, and weather retry is accessible', async ({ page }) => {
+  let retry = false;
+  await page.route(
+    'https://api.open-meteo.com/**',
+    (route) =>
+      route.fulfill(
+        retry ? { json: { current: { temperature_2m: 12, weather_code: 0, is_day: 1 } } } : { status: 503, json: {} },
+      ),
+  );
   await start(page);
   await expect(page.locator('#retry-weather')).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations.map((v) => v.id)).toEqual([]);
+  retry = true;
+  await page.click('#retry-weather');
+  await expect(page.locator('#weather .reading')).toContainText('12');
+  await expect(page.locator('#retry-weather')).toBeHidden();
   await page.click('[data-manage]');
   await page.click('[data-bulk]');
   await page.check('[data-option="1"]');
