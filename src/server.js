@@ -171,6 +171,17 @@ app.use('/api', (_req, res, next) => {
   next();
 });
 
+function dashboardData(settings, linksDoc) {
+  const links = linksDoc.links || [];
+  return {
+    settings,
+    links,
+    linksRevision: revision(links),
+    settingsRevision: revision(settings),
+    statusAvailable: Boolean(process.env.NESTIKU_KUMA_PAGE),
+  };
+}
+
 app.get(
   '/api/bootstrap',
   asyncRoute(async (req, res) => {
@@ -182,6 +193,7 @@ app.get(
       app: APP,
       setup,
       authenticated,
+      ...(authenticated && req.query.dashboard === '1' ? dashboardData(settings, await linksStore.read()) : {}),
       user: authenticated ? publicUser(auth, settings) : null,
       csrfToken: authenticated ? session.csrf : null,
       searchEngines: SEARCH_ENGINES,
@@ -306,10 +318,7 @@ app.get(
     res.json({
       app: APP,
       user: publicUser(auth, settings),
-      settings,
-      links: linksDoc.links || [],
-      linksRevision: revision(linksDoc.links || []),
-      settingsRevision: revision(settings),
+      ...dashboardData(settings, linksDoc),
       searchEngines: SEARCH_ENGINES,
       themes: THEMES,
       modes: MODES,
@@ -365,7 +374,26 @@ app.delete(
   ),
 );
 
+// Keep only reversible dashboard data. Account records and sessions never enter these files.
 function updateDocument(endpoint, queue, store, isLinks) {
+  const history = new JsonStore(path.join(DATA_DIR, endpoint + '-history.json'), { versions: [] });
+  const sanitize = (value) => isLinks ? validateLinks(value) : validateSettings(value);
+  app.get(
+    '/api/admin/' + endpoint + '/history',
+    asyncRoute((_req, res) =>
+      queue(async () => {
+        const { versions } = await history.read();
+        res.json({
+          versions: versions.map(({ id, at, value }) => ({
+            id,
+            at,
+            summary: isLinks ? value.length + ' bookmarks' : value.display.theme + ' · ' + value.display.searchEngine,
+          })),
+        });
+      })
+    ),
+  );
+
   app.put(
     '/api/admin/' + endpoint,
     asyncRoute((req, res) =>
@@ -385,13 +413,28 @@ function updateDocument(endpoint, queue, store, isLinks) {
           );
         }
         let value;
+        let historyDoc;
+        if (input.restore !== undefined) {
+          if (!input.revision) return sendError(req, res, 409, 'STALE_DATA', 'Reload before restoring.');
+          historyDoc = await history.read();
+          const saved = historyDoc.versions.find((entry) => entry.id === input.restore);
+          if (!saved) return sendError(req, res, 404, 'VERSION_MISSING', 'This version is no longer available.');
+          value = saved.value;
+        } else {
+          value = isLinks ? input.links : input;
+        }
         try {
-          if (!isLinks) validatePreferences(input);
-          value = isLinks ? validateLinks(input.links) : validateSettings(input);
+          if (!isLinks) validatePreferences(value);
+          value = sanitize(value);
         } catch (error) {
           return sendError(req, res, 400, endpoint.toUpperCase() + '_INVALID', error.message);
         }
-        await store.write(isLinks ? { links: value } : value);
+        if (revision(current) !== revision(value)) {
+          const { versions } = historyDoc || await history.read();
+          const snapshot = { id: crypto.randomUUID(), at: Date.now(), value: sanitize(current) };
+          await history.write({ versions: [snapshot, ...versions.slice(0, 9)] });
+          await store.write(isLinks ? { links: value } : value);
+        }
         res.json({
           ok: true,
           [endpoint]: value,
@@ -525,6 +568,53 @@ app.get('/api/admin/geocode', async (req, res) => {
     sendError(req, res, 502, 'GEOCODE_FAILED', 'Location lookup failed.');
   }
 });
+
+// The deployment owner supplies one fixed status page. Clients cannot supply a URL or monitor ID.
+let kumaCache;
+async function readKuma(page) {
+  const url = new URL(page);
+  const match = url.pathname.match(/^\/status\/([a-z0-9_-]+)\/?$/i);
+  if (!match || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('Invalid status page.');
+  }
+  const signal = AbortSignal.timeout(4500);
+  async function load(prefix) {
+    const response = await fetch(url.origin + '/api/status-page/' + prefix + match[1], { redirect: 'error', signal });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Status unavailable.');
+    }
+    return JSON.parse((await boundedBody(response, 2 * 1024 * 1024)).toString('utf8'));
+  }
+  const [{ publicGroupList }, { heartbeatList }] = await Promise.all([load(''), load('heartbeat/')]);
+  const monitors = new Map();
+  for (const group of publicGroupList) {
+    for (const monitor of group.monitorList) {
+      const name = clean(monitor.name, 100).toLowerCase();
+      const last = heartbeatList[monitor.id]?.at(-1);
+      const code = last?.status;
+      const at = Date.parse(String(last?.time || '').replace(' ', 'T').replace(/^(\d{4}-\d\d-\d\dT[\d:.]+)$/, '$1Z'));
+      const recent = Number.isFinite(at) && Math.abs(Date.now() - at) <= 900000;
+      const status = recent && Number.isInteger(code) ? ['Down', 'Up', 'Pending', 'Maintenance'][code] : null;
+      if (name) monitors.set(name, monitors.has(name) ? 'Unknown' : status || 'Unknown');
+    }
+  }
+  return { monitors: [...monitors], checkedAt: Date.now() };
+}
+
+app.get(
+  '/api/admin/status',
+  asyncRoute(async (req, res) => {
+    const page = process.env.NESTIKU_KUMA_PAGE;
+    if (!page) return sendError(req, res, 404, 'STATUS_DISABLED', 'Status page not configured.');
+    if (!kumaCache || kumaCache.page !== page || kumaCache.until <= Date.now()) {
+      kumaCache = { page, until: Date.now() + 60000, data: readKuma(page).catch(() => null) };
+    }
+    const status = await kumaCache.data;
+    if (!status) return sendError(req, res, 502, 'STATUS_FAILED', 'Status page unavailable.');
+    res.json(status);
+  }),
+);
 
 app.get('/api/admin/favicon', async (req, res) => {
   try {
@@ -1044,7 +1134,17 @@ async function cacheFavicon(rawUrl) {
       const buffer = await boundedBody(response, ICON_MAX_BYTES);
       await fs.mkdir(ICON_DIR, { recursive: true });
       const file = crypto.createHash('sha256').update(buffer).digest('hex') + '.' + ext;
-      await fs.writeFile(path.join(ICON_DIR, file), buffer);
+      const dest = path.join(ICON_DIR, file);
+      const existing = await fs.stat(dest).catch(() => null);
+      if (existing?.size !== buffer.length) {
+        const tmp = path.join(ICON_DIR, '.' + crypto.randomUUID());
+        try {
+          await fs.writeFile(tmp, buffer, { flag: 'wx' });
+          await fs.rename(tmp, dest);
+        } finally {
+          await fs.rm(tmp, { force: true }).catch(() => {});
+        }
+      }
       return { icon: `/user-icons/${file}`, color: domainColorIndex(pageUrl.toString()), domain: host };
     } catch { /* Continue with the remaining icon candidates. */ }
   }

@@ -98,7 +98,27 @@ The admin password must be at least 12 characters long and must not match the se
 - security-relevant sign-in, credential and session events are retained in `/data/audit.json` with request IDs and without secrets
 - API errors include a stable code, message and request ID while retaining the legacy `error` field for compatibility
 
+## Personalize the start page
+
+Open **Profile → Start page** to choose what comes first (clock and weather, search or bookmarks), tile size, sort order and background. Enable a scrollable favorites bar, collapsible groups or Minimal view. Edit still uses the shared order and page controls. The default layout stays unchanged until you choose an option.
+
+These choices, device favorites and custom search shortcuts live in browser storage. A device pin overrides the shared setting for that bookmark title and URL. Reset device favorites to follow the shared pins again. Renaming a bookmark or changing its address gives it a new local identity.
+
+A local photo stays in this browser. Choose a JPEG, PNG or WebP up to 6 MB and 24 megapixels. The browser saves a resized JPEG. Anyone with access to the browser profile can access this data even after sign-out. Use Remove photo to erase the saved copy.
+
+Search with `!yt music`, `!wiki Hamburg` or `!gh nestiku`. Add your own under **Search shortcuts** with a single `{q}` in a trusted search URL such as `https://example.org/search?q={q}`. The browser encodes the query and opens the destination on submit. Do not include secrets in the template.
+
+## Optional service status
+
+By default Nestiku makes no service status requests. To enable them, set `NESTIKU_KUMA_PAGE` in the Nestiku container environment to a reachable Uptime Kuma status page such as `http://uptime-kuma:3001/status/home`. Use a page that needs no cookies, credentials or redirects. Enable **Show service status** under **Profile → Start page** on the desired browser.
+
+Nestiku reads the configured page and its heartbeats on demand, caches results for a minute and matches monitor names to bookmark titles ignoring case. Duplicate names and readings over 15 minutes old show as Unknown. Unmatched bookmarks and unavailable pages have no badge. Nestiku never probes the saved bookmark addresses for these checks.
+
 ## On a phone
+
+- Long-press a bookmark or favorite to edit, move, pin or copy its address. Use Shift+F10 with a focused bookmark for the same menu.
+- On browsers supporting CloseWatcher, system Back dismisses a sheet or returns to its parent. The bookmark editor asks before dismissing unsaved edits with Back or Escape.
+- Choose Edit → Select multiple to group, move, pin or delete several bookmarks. Use the filter to select matches. The total includes selections hidden by a later filter. Undo reverses the action.
 
 - Swipe across the bookmarks to change pages, or use the page buttons. In Edit, tap a bookmark and change Position to move it.
 - Tap the engine abbreviation next to the search field to change the search provider for this tab.
@@ -109,13 +129,17 @@ The admin password must be at least 12 characters long and must not match the se
 
 - Use / to focus search. Typing filters the local list. Select a match with the arrow keys and press Enter to open it. Type an exact shortcut and press Enter to open its bookmark. Otherwise, with no selection, Enter opens an address or searches the web. Include the http:// prefix for unencrypted local services. The engine picker applies to the current page. Settings controls the saved default.
 - Use Add bookmark to save once. Edit opens management mode. Select a tile to change its details, position or group. Drag within the unfiltered page. Positions refer to all bookmarks. Undo restores the previous list until the next change or reload.
-- Find icon is optional and may contact the public site and DuckDuckGo. Initials and local symbols work offline and for private services. In Profile → Appearance, choose Compact layout or expand Customize this device. Choose Centered, Side by side or Wide desktop, hide the clock or greeting, or open bookmarks in new tabs. Adaptive columns adjust to available space without changing the saved page size. Disable them to use the configured column count. Weather sends configured coordinates to Open-Meteo when enabled. The forecast loads only when opened.
-- Import and export is in Edit or the empty state. A preview skips duplicate addresses, invalid rows and conflicting shortcuts. No additions are saved above the limit. The export can include private URLs. It is not a full backup.
+- Find icon is optional and may contact the public site and DuckDuckGo. Initials and local service icons work without external lookups. Reuse saved icons lists unique cached icons referenced by existing bookmarks. In Profile → Appearance, choose Compact layout or expand Customize this device. Choose Centered, Side by side or Wide desktop, hide the clock or greeting, or open bookmarks in new tabs. Adaptive columns adjust to available space without changing the saved page size. Disable them to use the configured column count. Weather sends configured coordinates to Open-Meteo when enabled. The forecast loads only when opened.
+- Import and export is in Edit or the empty state. Select individual rows in the preview. It skips duplicate addresses and invalid rows. Select a shortcut conflict explicitly to import the bookmark without that shortcut. No additions are saved above the limit. The export can include private URLs. It is not a full backup.
 - The server checks revisions from current clients before overwriting bookmarks or settings. If a conflict appears, copy any unsaved fields before reloading. Older clients without revisions still support full-document writes. Reload open tabs after updating.
 - Signing in on a second device retains the first session. Changing password or username revokes other sessions and rotates this browser session. Labels are approximate browser and operating system names, not device identifiers. An existing session may be labelled Browser.
 - For non-local access use a trusted HTTPS proxy, preserve the original scheme and set NESTIKU_COOKIE_SECURE=true. Restrict direct access to the service port to the intended network. Keep the existing single application instance per data directory.
 
 ## Backup, restore and rollback
+
+**Profile → Restore** offers up to ten previous versions each of bookmarks and dashboard settings. A changed save or restore records the prior version on the same volume. Select one category and confirm to replace it. A stale browser must reload before restoring. Old URLs, titles and location settings can remain in these files after edits or deletion. Protect them like the original data.
+
+This history excludes account records, passwords, sessions, browser preferences, photos and icon files. It cannot recover a lost volume. For a full backup or rollback follow these steps.
 
 1. Record the deployed image digest and the actual bind source mounted at /data. Stop the service and take a private, permission-preserving snapshot of that entire directory. Store the installer configuration and runtime secrets separately in protected storage.
 2. Keep the original snapshot untouched. Restore a copy to an isolated directory and check that the runtime user can read and write it. Never run two instances against the same directory.
@@ -138,6 +162,8 @@ Nestiku stores all mutable data below `/data`:
 /data/auth.json
 /data/settings.json
 /data/links.json
+/data/links-history.json
+/data/settings-history.json
 /data/sessions.json
 /data/audit.json
 /data/icons/
@@ -170,6 +196,8 @@ NESTIKU_DATA_DIR=./data
 SESSION_SECRET=
 ISHIKU_SETUP_SECRET=
 ```
+
+Use `npm run check` with Playwright Chromium installed. To run the separate mobile WebKit checks on a supported test host, install the matching browser with `node node_modules/@playwright/test/cli.js install webkit` and run `npm run test:webkit`. Touch injection via the Chrome DevTools Protocol stays in the Chromium suite.
 
 ## Build
 

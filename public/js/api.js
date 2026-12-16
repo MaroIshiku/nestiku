@@ -17,6 +17,10 @@ export async function api(url, options = {}) {
     credentials: 'same-origin',
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined
+  }).catch(error => {
+    const reason = error.name === 'TimeoutError' ? 'Request timed out.' : 'Connection interrupted.';
+    const hint = method === 'GET' ? 'Check your connection and try again.' : 'Could not confirm the change. Check your connection before retrying.';
+    throw new Error(reason + ' ' + hint);
   });
   const data = await response.json().catch(() => null);
   if (generation !== started) throw new Error('Session changed.');

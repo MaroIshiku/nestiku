@@ -96,6 +96,42 @@ test('existing Compose environment, account updates, devices and bookmark confli
   );
   assert.equal((await get('data', second)).status, 401);
   const before = (await get('data')).data;
+  assert.equal((await call('admin/links/history')).status, 401);
+  assert.equal((await call('bootstrap?dashboard=1')).data.links, undefined);
+  assert.equal((await get('bootstrap')).data.links, undefined);
+  assert.deepEqual((await get('bootstrap?dashboard=1')).data.links, before.links);
+  assert.equal((await get('admin/status')).status, 404);
+  const oldFetch = global.fetch;
+  const requests = [];
+  process.env.NESTIKU_KUMA_PAGE = 'http://kuma.test:3001/status/home';
+  global.fetch = async (url, options) => {
+    requests.push(url);
+    assert.equal(options.redirect, 'error');
+    return Response.json(
+      url.includes('/heartbeat/')
+        ? {
+          heartbeatList: {
+            1: [{ status: 0 }, { time: new Date().toISOString(), status: 1 }],
+            2: [{ time: '2020-01-01 10:00:00', status: 1 }],
+          },
+        }
+        : { publicGroupList: [{ monitorList: [{ id: 1, name: 'Storage' }, { id: 2, name: 'Old' }] }] },
+    );
+  };
+  try {
+    assert.equal((await call('admin/status')).status, 401);
+    const status = (await get('admin/status?url=http://ignored.test')).data;
+    assert.deepEqual(status.monitors, [['storage', 'Up'], ['old', 'Unknown']]);
+    await get('admin/status');
+    assert.deepEqual(requests, [
+      'http://kuma.test:3001/api/status-page/home',
+      'http://kuma.test:3001/api/status-page/heartbeat/home',
+    ]);
+  } finally {
+    global.fetch = oldFetch;
+    delete process.env.NESTIKU_KUMA_PAGE;
+  }
+
   assert.equal(await fs.readFile(linksPath, 'utf8'), previousFile);
   assert.equal((await request(server, '/readyz')).status, 200);
   assert.equal((await put('links', { links: Array(201).fill(before.links[0]) })).status, 400);
@@ -163,6 +199,36 @@ test('existing Compose environment, account updates, devices and bookmark confli
   const current = (await get('admin/sessions', renamed)).data.sessions;
   assert.equal(current.length, 1);
   assert.equal(current[0].current, true);
+  const currentDashboard = async () => (await get('data', renamed)).data;
+  for (let i = 0; i < 12; i++) {
+    const current = await currentDashboard();
+    assert.equal(
+      (await put('links', { revision: current.linksRevision, links: [{ ...legacy, title: 'Version ' + i }] }, renamed))
+        .status,
+      200,
+    );
+  }
+  const versions = (await get('admin/links/history', renamed)).data.versions;
+  assert.equal(versions.length, 10);
+  assert.deepEqual(Object.keys(versions[0]).sort(), ['at', 'id', 'summary']);
+  const restore = { restore: versions[0].id, revision: (await currentDashboard()).linksRevision };
+  assert.equal((await call('admin/links', { method: 'PUT', cookie: renamed.cookie, body: restore })).status, 403);
+  assert.equal((await put('links', { restore: restore.restore }, renamed)).status, 409);
+  assert.equal((await put('links', { ...restore, restore: 'missing' }, renamed)).status, 404);
+  assert.equal((await put('links', restore, renamed)).status, 200);
+  assert.equal((await put('links', restore, renamed)).status, 409);
+  assert.equal((await currentDashboard()).links[0].title, 'Version 10');
+  const settingsHistory = (await get('admin/settings/history', renamed)).data.versions;
+  assert.equal(
+    (await put(
+      'settings',
+      { restore: settingsHistory[0].id, revision: (await currentDashboard()).settingsRevision },
+      renamed,
+    )).status,
+    200,
+  );
+  assert.equal((await currentDashboard()).settings.name, before.settings.name);
+  assert.equal((await currentDashboard()).links[0].title, 'Version 10');
   const sessionsPath = path.join(dir, 'sessions.json');
   const sessionsDoc = JSON.parse(await fs.readFile(sessionsPath, 'utf8'));
   sessionsDoc.sessions[0].idleExpiresAt = Date.now() - 1;

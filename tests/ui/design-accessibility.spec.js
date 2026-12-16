@@ -175,3 +175,52 @@ test('manage a full page, restore a deletion and find a bookmark on another page
   await expect(page.locator('#result-0')).toContainText('Example service 200');
   await seed(0);
 });
+
+test('bulk editing, selective import and restore round-trip with the server', async ({ page }) => {
+  await page.route('https://api.open-meteo.com/**', (r) => r.fulfill({ json: { current: { temperature_2m: 14 } } }));
+  const auth = { username: 'browser-admin', password: 'synthetic-browser-password-2026' };
+  const bootstrap = await (await page.request.get('/api/bootstrap')).json();
+  const login = bootstrap.setup.required
+    ? await page.request.post('/api/setup/register', {
+      data: {
+        ...auth,
+        displayName: 'Browser Admin',
+        passwordConfirm: auth.password,
+        setupSecret: 'synthetic-playwright-setup-secret',
+      },
+    })
+    : await page.request.post('/api/login', { data: auth });
+  const headers = { 'X-CSRF-Token': (await login.json()).csrfToken };
+  const seed = [{ title: 'Media', url: 'http://local.test:8080', shortcut: 'media', icon: '@video' }];
+  expect((await page.request.put('/api/admin/links', { headers, data: { links: seed } })).ok()).toBe(true);
+  await page.goto('/');
+  await page.locator('[data-manage]').click();
+  await page.locator('[data-transfer]').click();
+  await page.locator('[data-file]').setInputFiles({
+    name: 'links.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify([
+      { title: 'New', url: 'http://new.test' },
+      { title: 'Other', url: 'http://other.test', shortcut: 'media' },
+    ])),
+  });
+  await page.locator('[data-row="1"]').check();
+  await page.locator('[data-row="0"]').uncheck();
+  await page.locator('[data-import]').click();
+  await expect(page.locator('[data-index="1"]')).toContainText('Other');
+  await page.locator('[data-bulk]').click();
+  await page.locator('[data-all]').check();
+  await page.locator('#bulk [name=group]').fill('Shared');
+  await page.locator('#bulk [type=submit]').click();
+  await expect(page.locator('.link-group')).toHaveCount(2);
+  await page.locator('[data-action=profile]').click();
+  await page.locator('[data-recovery]').click();
+  page.once('dialog', (d) => d.accept());
+  await page.locator('[data-version="0"]').click();
+  await expect(page.locator('[data-versions]')).toHaveCount(0);
+  await expect(page.locator('[data-index]')).toHaveCount(2);
+  await expect(page.locator('.link-group')).toHaveCount(0);
+  const links = (await (await page.request.get('/api/data')).json()).links;
+  expect(links[0].shortcut).toBe('media');
+  expect(links[1].shortcut).toBeUndefined();
+});

@@ -8,12 +8,17 @@
         "src/",
         "public/",
         "public/actions.js",
-        "public/app.js"
+        "public/app.js",
+        "public/organize.js",
+        "public/personal.js",
+        "public/recovery.js",
+        "public/js/api.js"
       ],
       "tests": {
         "unit": [
           "tests/auth.test.js",
-          "tests/dashboard.test.js"
+          "tests/dashboard.test.js",
+          "tests/personal.test.js"
         ],
         "integration": [
           "tests/server-security.test.js",
@@ -21,7 +26,8 @@
           "tests/flows.test.js"
         ],
         "e2e": [
-          "tests/ui/design-accessibility.spec.js"
+          "tests/ui/design-accessibility.spec.js",
+          "tests/ui/mobile.spec.js"
         ],
         "security": [
           ".ishiku/kit/scripts/compliance-test"
@@ -77,12 +83,17 @@
         "public/styles.css",
         "public/js/sheets.js",
         "public/js/theme.js",
-        "public/js/icons.js"
+        "public/js/icons.js",
+        "public/organize.js",
+        "public/personal.js",
+        "public/recovery.js",
+        "public/js/api.js"
       ],
       "tests": {
         "unit": [
           "tests/dashboard.test.js",
-          "tests/design-lock.test.js"
+          "tests/design-lock.test.js",
+          "tests/personal.test.js"
         ],
         "integration": [
           ".ishiku/kit/scripts/compliance-test",
@@ -105,7 +116,9 @@
         "docker-compose.yml",
         ".env.example",
         "README.md",
-        "docker-compose.env.yml"
+        "docker-compose.env.yml",
+        "src/server.js",
+        "public/recovery.js"
       ],
       "tests": {
         "unit": [],
@@ -114,7 +127,10 @@
           ".ishiku/kit/scripts/compliance-test",
           "tests/flows.test.js"
         ],
-        "e2e": [],
+        "e2e": [
+          "tests/ui/design-accessibility.spec.js",
+          "tests/ui/mobile.spec.js"
+        ],
         "security": [
           ".ishiku/kit/scripts/compliance-test",
           "tests/flows.test.js"

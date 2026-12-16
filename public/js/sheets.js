@@ -73,6 +73,20 @@ export function openSheet(html, { onBack = null, dismiss = null } = {}) {
   node.innerHTML = `<section class="psu-sheet nestiku-sheet" role="dialog" aria-modal="true" aria-labelledby="nestiku-sheet-title">${html}</section>`;
   document.body.append(node);
   fitViewport(node);
+  if (typeof CloseWatcher === 'function') {
+    // Let Android's system Back gesture dismiss the top sheet before navigating away.
+    const watch = () => {
+      const watcher = new CloseWatcher();
+      watcher.onclose = () => {
+        if (!node.isConnected) return;
+        if (canDismiss && !canDismiss()) { watch(); return; }
+        if (currentBackHandler) currentBackHandler();
+        else closeSheet();
+      };
+      node.addEventListener('sheetclose', () => watcher.destroy(), { once:true });
+    };
+    watch();
+  }
   node.addEventListener('click', handleSheetClick);
   document.addEventListener('keydown', handleSheetKeydown);
   $('[data-close]', node)?.focus();
@@ -103,6 +117,7 @@ function handleSheetClick(event) {
 
 function handleSheetKeydown(event) {
   if (event.key === 'Escape') {
+    event.preventDefault();
     if (canDismiss && !canDismiss()) return;
     closeSheet();
     return;

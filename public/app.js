@@ -1,3 +1,5 @@
+import { paintDevice, personal, personalize, readPersonal } from './personal.js';
+import { recovery, startStatus, stopStatus } from './recovery.js';
 import { applyDeviceOptions, bindDeviceOptions, deviceControls, preferences } from './preferences.js';
 import { api, resetApi } from './js/api.js';
 import { $, $$, app, debounce, escapeAttr, escapeHTML, field, initials, selectField, toast } from './js/dom.js';
@@ -42,10 +44,10 @@ boot();
 async function boot() {
   app().innerHTML = '<main class="main" role="status">Loading Nestiku…</main>';
   try {
-    await loadBootstrap();
+    const initial = await loadBootstrap(true);
     if (state.setup?.required) return renderSetup();
     if (!state.authenticated) return renderLogin();
-    await loadAppData();
+    await loadAppData(initial);
     handleHashRoute();
   } catch (error) {
     if (error.code === 'AUTH_REQUIRED') return;
@@ -56,8 +58,8 @@ async function boot() {
   }
 }
 
-async function loadBootstrap() {
-  const data = await api('/api/bootstrap');
+async function loadBootstrap(includeDashboard = false) {
+  const data = await api(includeDashboard ? '/api/bootstrap?dashboard=1' : '/api/bootstrap');
   Object.assign(state, {
     app: data.app,
     setup: data.setup,
@@ -67,10 +69,12 @@ async function loadBootstrap() {
     themes: data.themes || state.themes,
     modes: data.modes || state.modes,
   });
+  return data;
 }
 
-async function loadAppData() {
-  const data = await api('/api/data');
+async function loadAppData(initial) {
+  const data = initial?.settings && Array.isArray(initial.links) ? initial : await api('/api/data');
+  readPersonal();
   const settings = data.settings || {};
   const display = settings.display || {};
   settings.display = {
@@ -87,6 +91,7 @@ async function loadAppData() {
     links: data.links || [],
     linksRevision: data.linksRevision,
     settingsRevision: data.settingsRevision,
+    statusAvailable: data.statusAvailable,
     searchEngines: data.searchEngines || {},
   });
   applyTheme(settings.display.theme, settings.display.mode);
@@ -249,12 +254,15 @@ function renderStart() {
   `,
   );
   bindGlobalActions();
+  paintDevice();
   renderBookmarks();
+  startStatus(personal.status);
   bindSearch();
   startDashboard();
 }
 
 function renderAdmin() {
+  stopStatus();
   closeSheet();
   stopDashboard();
   state.activeAdminTab ||= 'settings';
@@ -541,10 +549,16 @@ function openProfileSheet() {
     escapeHTML(state.user.displayName || state.user.username)
   }</h3><p class="card-text">@${escapeHTML(state.user.username)}</p></div><span class="support">›</span></button>
     <div class="profile-accordion">
+      <button class="profile-section-trigger" type="button" data-personal><span><strong>Start page</strong><span class="support">Groups, favorites, backgrounds and shortcuts</span></span>${
+    icon('grid')
+  }</button>
       ${profileSection('appearance', 'Appearance', 'Theme and color mode', appearanceSheetBody(), true)}
       ${profileSection('sessions', 'Sessions', 'Manage signed-in devices', '<div data-sessions></div>', false)}
       <button class="profile-section-trigger" type="button" data-sheet-admin><span><strong>Settings</strong><span class="support">Administration</span></span>${
     icon('settings')
+  }</button>
+      <button class="profile-section-trigger" type="button" data-recovery><span><strong>Restore</strong><span class="support">Previous bookmarks and settings</span></span>${
+    icon('back')
   }</button>
       ${profileSection('about', 'About', 'Version, paths and health endpoints', aboutSheetBody(), false)}
       <button class="profile-signout-button" type="button" data-logout>${icon('logout')}<span>Log out</span></button>
@@ -556,6 +570,21 @@ function openProfileSheet() {
     state.activeAdminTab = 'settings';
     navigate('admin');
   });
+  $('[data-personal]').onclick = () =>
+    personalize(openProfileSheet, () => {
+      const changed = document.documentElement.classList.contains('minimal') !== personal.minimal;
+      paintDevice();
+      if (changed && $('#bookmarks')) {
+        stopDashboard();
+        startDashboard();
+      }
+      if ($('#bookmarks')) {
+        state.linkPage = 0;
+        renderBookmarks();
+        startStatus(personal.status);
+      }
+    });
+  $('[data-recovery]').onclick = () => recovery(openProfileSheet);
   bindProfileAccordion();
   bindAppearanceControls();
   $('[data-logout]').addEventListener('click', logout);
@@ -663,6 +692,9 @@ function handleHashRoute() {
 
 function signedOut() {
   resetApi();
+  stopStatus();
+  document.documentElement.classList.remove('minimal');
+  delete document.documentElement.dataset.background;
   stopDashboard(true);
   resetBookmarks();
   Object.assign(state, { authenticated: false, settings: null, user: null, links: [], activeAdminTab: 'settings' });
