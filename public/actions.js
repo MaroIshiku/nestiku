@@ -14,6 +14,13 @@ export function feedback(scope, error) {
     scope.prepend(host);
   }
   host.textContent = message;
+  if (error.requestId) {
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Request details';
+    details.append(summary, error.code + ' · ' + error.requestId);
+    host.append(details);
+  }
   if (error.code === 'STALE_DATA') {
     const button = document.createElement('button');
     button.className = 'button tonal';

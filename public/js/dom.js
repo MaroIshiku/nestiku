@@ -41,7 +41,7 @@ export function directUrl(query) {
   try {
     const url = new URL(value);
     const explicit = /^https?:\/\//i.test(query);
-    const local = url.hostname === 'localhost' || url.hostname.startsWith('[') || /^[^/:]+:\d+(?:\/|$)/.test(query);
+    const local = url.hostname === 'localhost' || url.hostname.startsWith('[') || /^[^/:]+:\d+(?:[/?#]|$)/.test(query);
     return (explicit || local || url.hostname.includes('.')) && ['http:', 'https:'].includes(url.protocol)
       && !url.username && !url.password ? url.toString() : '';
   } catch {
@@ -66,7 +66,7 @@ export function toast(message, type = '') {
 }
 
 export function field(label, name, type = 'text', autocomplete = 'off', required = true, value = '', placeholder = '') {
-  const constraints = {latitude:'step="any" min="-90" max="90"',longitude:'step="any" min="-180" max="180"',weatherRefresh:'min="5" max="720" step="1"',url:'maxlength="2048"',title:'maxlength="100"',icon:'maxlength="260"',group:'maxlength="48"',shortcut:'maxlength="20"'}[name] || '';
+  const constraints = {name:'maxlength="80"',displayName:'maxlength="80"',locationName:'maxlength="120"',username:'maxlength="64"',email:'maxlength="160"',latitude:'step="any" min="-90" max="90"',longitude:'step="any" min="-180" max="180"',weatherRefresh:'min="5" max="720" step="1"',url:'maxlength="2048"',title:'maxlength="100"',icon:'maxlength="260"',group:'maxlength="48"',shortcut:'maxlength="20"'}[name] || '';
   return `<label class="field"><span class="label">${label}</span><input ${constraints} class="input" name="${name}" type="${type}" autocomplete="${autocomplete}" ${required ? 'required' : ''} value="${escapeAttr(value ?? '')}" placeholder="${escapeAttr(placeholder)}"></label>`;
 }
 

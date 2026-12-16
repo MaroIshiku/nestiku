@@ -9,7 +9,7 @@ export function preview(existing, records) {
   const shortcuts = new Set(existing.map((item) => item.shortcut).filter(Boolean));
   const additions = [];
   let invalid = 0, duplicates = 0;
-  const conflicts = [];
+  const conflicts = [], rows = [];
   for (const record of records) {
     const raw = typeof record?.url === 'string' ? record.url.trim() : '';
     const url = /^https?:\/\//i.test(raw) && directUrl(raw);
@@ -39,11 +39,19 @@ export function preview(existing, records) {
       ...(typeof record.group === 'string' && record.group ? { group: record.group.slice(0, 48) } : {}),
       ...(shortcut && !clash ? { shortcut } : {}),
     };
+    rows.push({ link, shortcut, clash: !!clash });
     if (clash) conflicts.push({ link, shortcut });
     else additions.push(link);
     seen.add(url);
   }
-  return { additions, conflicts, duplicates, invalid, excess: Math.max(existing.length + additions.length - 200, 0) };
+  return {
+    additions,
+    conflicts,
+    rows,
+    duplicates,
+    invalid,
+    excess: Math.max(existing.length + additions.length - 200, 0),
+  };
 }
 
 export function recordsFromFile(text) {
@@ -56,10 +64,27 @@ export function recordsFromFile(text) {
   // An inert template keeps imported browser markup and network resources out of the page.
   const template = document.createElement('template');
   template.innerHTML = text;
-  return [...template.content.querySelectorAll('a[href]')].map((a) => ({
-    title: a.textContent,
-    url: a.getAttribute('href'),
-  }));
+  return [...template.content.querySelectorAll('a[href]')].map((a) => {
+    const folder = a.closest('dl')?.previousElementSibling;
+    return {
+      title: a.textContent,
+      url: a.getAttribute('href'),
+      group: folder?.matches('h3') ? folder.textContent.trim() : '',
+    };
+  });
+}
+
+export function chosenRows(existing, rows, selected) {
+  const used = new Set(existing.map((l) => l.shortcut).filter(Boolean));
+  return rows.map(({ link, shortcut }, i) => {
+    const item = { ...link };
+    if (shortcut && used.has(shortcut)) delete item.shortcut;
+    else if (shortcut) {
+      item.shortcut = shortcut;
+      if (selected.has(i)) used.add(shortcut);
+    }
+    return item;
+  });
 }
 
 export function transfer(commit) {
@@ -98,20 +123,21 @@ export function transfer(commit) {
       if (file.size > 5000000) throw new Error('Choose a file smaller than 5 MB.');
       const text = await file.text();
       if (!scope.isConnected || input.files[0] !== file) return;
-      const { additions, conflicts, duplicates, invalid } = preview(initial, recordsFromFile(text));
-      const rows = [...additions, ...conflicts.map((c) => c.link)];
+      const { additions, conflicts, duplicates, invalid, rows } = preview(initial, recordsFromFile(text));
       if (!rows.length && !duplicates && !invalid) throw new Error('No bookmarks found in this file.');
-      const selected = new Set(additions.map((_, i) => i));
+      const safe = rows.flatMap((row, i) => row.clash ? [] : [i]);
+      const selected = new Set(safe);
       let page = 0;
       const limit = 200 - initial.length;
       summary.innerHTML = `<p>${additions.length} new · ${duplicates} duplicate · ${invalid} invalid</p>
         ${
         conflicts.length
-          ? '<p>' + conflicts.length + ' shortcuts in use. Select these rows to import without their shortcuts.</p>'
+          ? '<p>' + conflicts.length +
+            ' shortcuts in use. Select conflicts to import without a shortcut, or deselect an earlier row to free it.</p>'
           : ''
       }
         <div class="actions"><button type="button" class="button tonal" data-none>Clear selection</button>
-        <button type="button" class="button text" data-safe>Select new</button></div>
+        <button type="button" class="button text" data-safe>Select new</button><button type="button" class="button text" data-fit>Fill remaining spaces</button></div>
         <div class="pick-list" data-rows></div>
         <div class="pager" ${
         rows.length <= 50 ? 'hidden' : ''
@@ -120,23 +146,39 @@ export function transfer(commit) {
         <p data-result></p>`;
       const results = $('[data-rows]', scope);
       const update = () => {
-        button.disabled = !selected.size || selected.size > limit;
+        const resolved = chosenRows(initial, rows, selected);
+        for (const box of $$('[data-row]', results)) {
+          const i = Number(box.dataset.row);
+          $('[data-conflict]', box.parentElement).textContent = rows[i].shortcut
+            ? (resolved[i].shortcut ? ' · ' + rows[i].shortcut : ' · Skip shortcut ' + rows[i].shortcut)
+            : '';
+        }
+        const oversized = new Blob([JSON.stringify({
+          links: initial.concat(resolved.filter((_, i) => selected.has(i))),
+          revision: state.linksRevision,
+        })]).size > 524288;
+        button.disabled = !selected.size || selected.size > limit || oversized;
         $('[data-result]', scope).textContent = selected.size + ' selected · ' + limit + ' spaces left' +
-          (selected.size > limit ? ' · Deselect ' + (selected.size - limit) + ' to continue.' : '');
+          (selected.size > limit
+            ? ' · Deselect ' + (selected.size - limit) + ' to continue.'
+            : oversized
+            ? ' · Data limit reached. Select fewer entries.'
+            : '');
       };
       const draw = () => {
-        results.innerHTML = rows.slice(page * 50, page * 50 + 50).map((l, n) => {
-          const i = page * 50 + n, conflict = conflicts[i - additions.length];
+        results.innerHTML = rows.slice(page * 50, page * 50 + 50).map(({ link: l }, n) => {
+          const i = page * 50 + n;
           return `<label class="device-option"><span>${escapeHTML(l.title)}<span class="support">${
             escapeHTML(domain(l.url))
           }
-          ${conflict ? ' · Skip shortcut ' + escapeHTML(conflict.shortcut) : ''}</span></span>
+          ${l.group ? ' · ' + escapeHTML(l.group) : ''}<span data-conflict></span></span></span>
           <input type="checkbox" data-row="${i}" ${selected.has(i) ? 'checked' : ''}></label>`;
         }).join('');
         for (const box of $$('[data-row]', results)) {
           box.onchange = () => {
-            if (box.checked) selected.add(Number(box.dataset.row));
-            else selected.delete(Number(box.dataset.row));
+            if (box.checked) {
+              selected.add(Number(box.dataset.row));
+            } else selected.delete(Number(box.dataset.row));
             update();
           };
         }
@@ -154,18 +196,23 @@ export function transfer(commit) {
         page++;
         draw();
       };
+      $('[data-fit]', scope).onclick = () => {
+        selected.clear();
+        safe.slice(0, limit).forEach((i) => selected.add(i));
+        draw();
+      };
       $('[data-none]', scope).onclick = () => {
         selected.clear();
         draw();
       };
       $('[data-safe]', scope).onclick = () => {
         selected.clear();
-        additions.forEach((_, i) => selected.add(i));
+        safe.forEach((i) => selected.add(i));
         draw();
       };
       draw();
       button.onclick = () => {
-        const items = rows.filter((_, i) => selected.has(i));
+        const items = chosenRows(initial, rows, selected).filter((_, i) => selected.has(i));
         if (items.length && items.length <= limit) {
           commit(initial.concat(items), initial.length, 'Imported ' + items.length + ' bookmarks.', false, 0);
         }

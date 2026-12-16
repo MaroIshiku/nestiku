@@ -10,13 +10,13 @@ class JsonStore {
     this.queue = Promise.resolve();
   }
 
-  async read() {
+  async read(mode) {
     try {
       return JSON.parse(await fs.readFile(this.filePath, 'utf8'));
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT' || !mode) throw error;
       const value = structuredCloneCompat(this.defaults);
-      await this.write(value);
+      if (mode === 'create') await this.write(value);
       return value;
     }
   }
@@ -26,7 +26,7 @@ class JsonStore {
       await fs.mkdir(path.dirname(this.filePath), { recursive: true });
       const tmp = `${this.filePath}.tmp.${process.pid}.${Date.now()}`;
       try {
-        await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+        await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, {encoding:'utf8',mode:0o600});
         await fs.rename(tmp, this.filePath);
       } catch (error) {
         await fs.rm(tmp, { force: true }).catch(() => {});

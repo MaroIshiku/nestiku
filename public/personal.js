@@ -48,6 +48,7 @@ export function readPersonal() {
   }
 }
 export function savePersonal(patch) {
+  readPersonal();
   const next = { ...personal, ...patch };
   localStorage.setItem(key, JSON.stringify(next));
   Object.assign(personal, next);
@@ -66,6 +67,7 @@ export function favorite(link) {
   return personal.pins[deviceKey(link)] ?? Boolean(link.pinned);
 }
 export function localPin(link, value) {
+  readPersonal();
   const pins = { ...personal.pins };
   if (value === undefined) delete pins[deviceKey(link)];
   else pins[deviceKey(link)] = value;
@@ -195,9 +197,10 @@ export function personalize(back, refresh) {
   const scope = $('#personal');
   function change(patch) {
     try {
+      const choosingPhoto = $('[name=background]', scope).value === 'photo' && patch.background === undefined;
       savePersonal(patch);
       $('[data-error]', scope)?.remove();
-      $('[data-photo]', scope).hidden = personal.background !== 'photo';
+      $('[data-photo]', scope).hidden = !choosingPhoto && personal.background !== 'photo';
       refresh();
       return true;
     } catch (error) {
@@ -209,6 +212,10 @@ export function personalize(back, refresh) {
   for (const control of $$('select, input[type=checkbox]', scope)) {
     control.onchange = () => {
       const field = control.type === 'checkbox' ? 'checked' : 'value';
+      if (control.name === 'background' && control.value === 'photo' && !preference('nestiku-wallpaper')) {
+        $('[data-photo]', scope).hidden = false;
+        return;
+      }
       if (!change({ [control.name]: control[field] })) control[field] = personal[control.name];
     };
   }
@@ -218,11 +225,16 @@ export function personalize(back, refresh) {
     if (!file) return;
     try {
       const data = await makeWallpaper(file);
-      if (!scope.isConnected || input.files[0] !== file) return;
+      if (!scope.isConnected || input.files[0] !== file || $('[name=background]', scope).value !== 'photo') return;
       localStorage.setItem('nestiku-wallpaper', data);
       change({ background: 'photo' });
     } catch (err) {
-      feedback(scope, err);
+      $('[name=background]', scope).value = personal.background;
+      $('[data-photo]', scope).hidden = personal.background !== 'photo';
+      feedback(
+        scope,
+        new Error('Could not save this photo. Try a smaller JPEG, PNG or WebP and check browser storage.'),
+      );
     }
   };
   $('[data-clear]', scope).onclick = () => {
@@ -241,7 +253,9 @@ export function personalize(back, refresh) {
     ).join('');
     for (const b of $$('[data-remove-provider]', scope)) {
       b.onclick = () => {
-        if (change({ providers: personal.providers.filter((_, i) => i !== Number(b.dataset.removeProvider)) })) list();
+        const name = personal.providers[Number(b.dataset.removeProvider)]?.[0];
+        readPersonal();
+        if (change({ providers: personal.providers.filter((pair) => pair[0] !== name) })) list();
       };
     }
   }
@@ -250,6 +264,7 @@ export function personalize(back, refresh) {
     e.preventDefault();
     const alias = form.elements.alias.value.trim().toLowerCase(), url = form.elements.template.value.trim();
     try {
+      readPersonal();
       validateProvider(alias, url);
       if ([...providers, ...personal.providers].some((p) => p[0] === alias)) {
         throw new Error('Shortcut already in use.');

@@ -92,6 +92,10 @@ export function openSheet(html, { onBack = null, dismiss = null } = {}) {
   $('[data-close]', node)?.focus();
 }
 
+export function mayLeaveSheet() {
+  return !canDismiss || canDismiss();
+}
+
 export function closeSheet(restoreFocus = true) {
   $$('.psu-backdrop').forEach((node) => {
     node.removeEventListener('click', handleSheetClick);
