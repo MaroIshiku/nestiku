@@ -29,5 +29,6 @@ source-assets/
 *.sqlite3
 *.db
 *.bak
+.ishiku/reports/views/
 .ishiku/reports/*.json
 !.ishiku/reports/ops-001-verification.json

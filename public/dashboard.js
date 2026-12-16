@@ -1,3 +1,4 @@
+import { icon } from './js/icons.js';
 import { condition, weatherSymbol } from './conditions.js';
 import { $, $$, directUrl, domain, escapeAttr as attr, escapeHTML as html, toast } from './js/dom.js';
 import { state } from './js/state.js';
@@ -37,6 +38,14 @@ export function bindSearch() {
   const input = $('#search-input');
   const choices = $('#suggestions');
   const engine = $('#engine');
+  const label = $('#engine-label');
+  const updateEngine = () => {
+    const selected = state.searchEngines[engine.value];
+    label.textContent = selected.label || selected.name;
+    engine.title = selected.name;
+  };
+  engine.onchange = updateEngine;
+  updateEngine();
   let results = [];
   let active = -1;
   const close = () => {
@@ -78,6 +87,11 @@ export function bindSearch() {
     e.preventDefault();
     active = e.key === 'ArrowDown' ? (active + 1) % results.length : active <= 0 ? results.length - 1 : active - 1;
     input.setAttribute('aria-activedescendant', 'result-' + active);
+    const option = choices.children[active];
+    if (option.offsetTop < choices.scrollTop) choices.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > choices.scrollTop + choices.clientHeight) {
+      choices.scrollTop = option.offsetTop + option.offsetHeight - choices.clientHeight;
+    }
     $$('li', choices).forEach((o, i) => o.setAttribute('aria-selected', String(i === active)));
   };
   $('#search-form').onsubmit = (e) => {
@@ -102,7 +116,8 @@ export function bindSearch() {
 export function searchMarkup() {
   return `<form id="search-form" class="search-row" role="search">
     <label class="visually-hidden" for="search-input">Search bookmarks, the web or enter a URL</label>
-    <input class="input" type="search" enterkeyhint="search"  role="combobox" id="search-input" placeholder="Search or enter a URL" aria-expanded="false" aria-controls="suggestions" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <input class="input" type="search" enterkeyhint="search"  role="combobox" id="search-input" placeholder="Search or URL" aria-expanded="false" aria-controls="suggestions" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="engine-picker">
     <select id="engine" class="select" aria-label="Search engine for this tab">${
     Object.entries(state.searchEngines).map(([key, v]) =>
       `<option value="${attr(key)}" ${state.settings.display.searchEngine === key ? 'selected' : ''}>${
@@ -110,7 +125,9 @@ export function searchMarkup() {
       }</option>`
     ).join('')
   }</select>
-    <button class="button filled" type="submit">Search</button>
+    <span aria-hidden="true"><span id="engine-label"></span>${icon('down')}</span>
+    </div>
+    <button class="button filled" type="submit" aria-label="Search">${icon('search')}<span>Search</span></button>
     <ul class="suggestions" id="suggestions" role="listbox" aria-label="Matching bookmarks" hidden></ul>
   </form>`;
 }

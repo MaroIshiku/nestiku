@@ -74,6 +74,31 @@ function tile({ link, index }) {
     ${content}<span class="edit-chip">${icon('edit')} Edit</span></button>`;
 }
 
+// Leave vertical scrolling, zoom and system edge gestures to the browser.
+function bindPaging(grid, page, pages, go) {
+  if (!grid || pages <= 1) return;
+  let start;
+  grid.addEventListener('touchstart', (event) => {
+    const touch = event.touches[0];
+    start = event.touches.length === 1 && touch.clientX > 24 && touch.clientX < window.innerWidth - 24
+      ? touch
+      : null;
+  }, { passive: true });
+  grid.addEventListener('touchcancel', () => { start = null; });
+  grid.addEventListener('touchend', (event) => {
+    const origin = start;
+    start = null;
+    if (!origin || event.touches.length || window.getSelection()?.toString()) return;
+    const end = event.changedTouches[0];
+    const dx = end.clientX - origin.clientX;
+    const dy = end.clientY - origin.clientY;
+    if (Math.abs(dx) < Math.max(56, grid.clientWidth * 0.18) || Math.abs(dx) < 2 * Math.abs(dy)) return;
+    const next = page + (dx < 0 ? 1 : -1);
+    if (event.cancelable) event.preventDefault();
+    if (next >= 0 && next < pages) go(next);
+  }, { passive: false });
+}
+
 function pager(page, pages) {
   if (pages <= 1) return '';
   return `<form class="pager" aria-label="Bookmark pages">
@@ -95,7 +120,7 @@ export function renderBookmarks(focus) {
   const { list, preset, count } = layout(state.settings.display);
   const links = state.links;
   const groups = [...new Set(links.map((l) => l.group).filter(Boolean))].sort();
-  const filters = [['', 'All bookmarks'], ['pinned', 'Pinned'], ...groups.map((g) => ['g:' + g, g])];
+  const filters = [['', 'All'], ['pinned', 'Pinned'], ...groups.map((g) => ['g:' + g, g])];
   if (!filters.some(([k]) => k === filter)) filter = '';
   const entries = visible();
   const pages = Math.ceil(entries.length / count);
@@ -103,9 +128,9 @@ export function renderBookmarks(focus) {
   const editing = state.editingLinks;
   const hasFilters = groups.length || links.some((l) => l.pinned) || filter;
   const limit = links.length >= 200;
-  const add = `<button type="button" class="button filled" data-add ${limit ? 'disabled' : ''}>${
+  const add = `<button type="button" class="button filled" aria-label="Add bookmark" data-add ${limit ? 'disabled' : ''}>${
     icon('plus')
-  } Add bookmark</button>`;
+  }<span>Add bookmark</span></button>`;
   host.innerHTML = `<div class="section-head bookmarks-head"><div><h2 tabindex="-1">Bookmarks</h2>
       <p role="status">${
     limit
@@ -114,7 +139,9 @@ export function renderBookmarks(focus) {
       ? entries.length + ' of ' + links.length
       : links.length + (links.length === 1 ? ' bookmark' : ' bookmarks')
   }</p></div>
-      ${links.length ? add : ''}</div>
+      ${links.length ? `<button class="button text" type="button" data-manage aria-pressed="${editing}">${
+        editing ? 'Done' : 'Edit'
+      }</button>${add}` : ''}</div>
     ${
     undo
       ? `<div class="undo"><span role="status">${
@@ -126,20 +153,17 @@ export function renderBookmarks(focus) {
     links.length
       ? `<div class="bookmark-tools">
       <div role="group" aria-label="Bookmark view" class="segmented">
-        <button type="button" data-view="grid" aria-pressed="${!list}">Icons</button>
-        <button type="button" data-view="list" aria-pressed="${list}">List</button>
+        <button type="button" data-view="grid" aria-label="Icons" title="Icons" aria-pressed="${!list}">${icon('grid')}<span>Icons</span></button>
+        <button type="button" data-view="list" aria-label="List" title="List" aria-pressed="${list}">${icon('list')}<span>List</span></button>
       </div>
       ${
         links.some((l) => l.pinned)
-          ? `<button type="button" class="button tonal pin-toggle" data-pins aria-pressed="${
+          ? `<button type="button" class="button tonal pin-toggle" aria-label="Pinned" title="Pinned" data-pins aria-pressed="${
             filter === 'pinned'
-          }"><span aria-hidden="true">★</span> Pinned</button>`
+          }"><span aria-hidden="true">★</span><span>Pinned</span></button>`
           : ''
       }
       ${hasFilters ? selectField('Filter', 'filter', filters, filter) : ''}
-      <button class="button text" type="button" data-manage aria-pressed="${editing}">${
-        editing ? 'Done' : 'Edit'
-      }</button>
     </div>`
       : ''
   }
@@ -187,6 +211,7 @@ export function renderBookmarks(focus) {
     state.linkPage = n;
     renderBookmarks('h2');
   };
+  if (!editing) bindPaging($('.links-grid', host), page, pages, go);
   $$('[data-page]', host).forEach((b) => b.onclick = () => go(Number(b.dataset.page)));
   const form = $('.pager', host);
   if (form) {
@@ -339,6 +364,7 @@ function editor(index = -1) {
   openSheet(
     `${sheetHeader(isNew ? 'Add bookmark' : 'Edit bookmark')}
     <form class="form" id="bookmark-form">
+    <div class="form editor-fields">
       ${field('URL', 'url', 'text', 'off', true, link.url, 'https:// or http://')}
       <div class="support" id="duplicate" role="status"></div>
       ${field('Title', 'title', 'text', 'off', true, link.title)}
@@ -369,10 +395,11 @@ function editor(index = -1) {
       <label class="field"><span class="label">Position in all bookmarks</span><input class="input" type="number" name="position" min="1" max="${
       links.length + Number(isNew)
     }" value="${target + 1}" required></label>
+      ${isNew ? '' : '<button type="button" class="button text remove" data-delete>Delete bookmark</button>'}
+    </div>
       <div class="actions">
         <button type="submit" class="button filled">Save bookmark</button>
         <button type="button" class="button text" data-cancel>Cancel</button>
-        ${isNew ? '' : '<button type="button" class="button text remove" data-delete>Delete bookmark</button>'}
       </div>
     </form>`,
     { dismiss: () => !pending && (!dirty || window.confirm('Discard changes?')) },
@@ -389,9 +416,20 @@ function editor(index = -1) {
     once: true,
   });
   fields.group.setAttribute('list', 'groups');
+  fields.url.enterKeyHint = 'next';
+  fields.url.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing && window.matchMedia?.('(pointer: coarse)').matches) {
+      event.preventDefault();
+      fields.title.focus();
+      fields.title.select();
+    }
+  });
   fields.url.inputMode = 'url';
   fields.url.autocapitalize = 'none';
   fields.url.spellcheck = false;
+  fields.shortcut.autocapitalize = 'none';
+  fields.shortcut.spellcheck = false;
+  fields.position.inputMode = 'numeric';
   fields.shortcut.title = 'Use 1 to 20 letters, digits, hyphens or underscores.';
   fields.shortcut.pattern = '[a-zA-Z0-9_\\-]{1,20}';
   form.oninput = () => {

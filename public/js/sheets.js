@@ -18,6 +18,49 @@ export function sheetHeader(title, { back = false } = {}) {
   `;
 }
 
+// Some mobile browsers pan the visual viewport while the keyboard covers part of the layout.
+function fitViewport(node) {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const sheet = $('.nestiku-sheet', node);
+  let frame;
+  function fit() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const panned = viewport.scale === 1 && viewport.height < window.innerHeight;
+      node.style.height = panned ? viewport.height + 'px' : '';
+      node.style.top = panned ? viewport.offsetTop + 'px' : '';
+      if (viewport.scale !== 1) return;
+      const field = document.activeElement;
+      if (!sheet.contains(field) || !field.matches('input, select, textarea')) return;
+
+      // A resized keyboard viewport can obscure the focused field even without panning.
+      const scroller = field.closest('.editor-fields') || sheet;
+      const rect = field.getBoundingClientRect();
+      let { top, bottom } = scroller.getBoundingClientRect();
+      if (scroller === sheet) {
+        const head = $('.sheet-head', sheet);
+        const footer = $('.actions', sheet);
+        if (head && getComputedStyle(head).position === 'sticky') top = head.getBoundingClientRect().bottom;
+        if (footer && getComputedStyle(footer).position === 'sticky') bottom = footer.getBoundingClientRect().top;
+      }
+      if (rect.top < top || rect.bottom > bottom) {
+        scroller.scrollTop += (rect.top + rect.bottom - top - bottom) / 2;
+      }
+    });
+  }
+  fit();
+  viewport.addEventListener('resize', fit);
+  viewport.addEventListener('scroll', fit);
+  node.addEventListener('focusin', fit);
+  node.addEventListener('sheetclose', () => {
+    cancelAnimationFrame(frame);
+    viewport.removeEventListener('resize', fit);
+    viewport.removeEventListener('scroll', fit);
+    node.removeEventListener('focusin', fit);
+  }, { once: true });
+}
+
 export function openSheet(html, { onBack = null, dismiss = null } = {}) {
   const trigger = returnFocus?.isConnected ? returnFocus : document.activeElement;
   closeSheet(false);
@@ -29,6 +72,7 @@ export function openSheet(html, { onBack = null, dismiss = null } = {}) {
   node.className = 'psu-backdrop';
   node.innerHTML = `<section class="psu-sheet nestiku-sheet" role="dialog" aria-modal="true" aria-labelledby="nestiku-sheet-title">${html}</section>`;
   document.body.append(node);
+  fitViewport(node);
   node.addEventListener('click', handleSheetClick);
   document.addEventListener('keydown', handleSheetKeydown);
   $('[data-close]', node)?.focus();
@@ -66,7 +110,7 @@ function handleSheetKeydown(event) {
   if (event.key !== 'Tab') return;
   const sheet = $('.psu-sheet');
   if (!sheet) return;
-  const focusable = $$('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])', sheet)
+  const focusable = $$('summary, button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])', sheet)
     .filter((item) => !item.hidden && item.getClientRects().length > 0);
   if (!focusable.length) return;
   const first = focusable[0];
